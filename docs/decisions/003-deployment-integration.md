@@ -397,3 +397,18 @@ O aceite da Platform Acceptance e o primeiro deploy depois do Apply comprovam a 
 - host storage só por identidade gerenciada.
 
 Diferença em relação ao AWS-001: o AWS publica o código das Lambdas pelo próprio `apply` (S3 com IAM), sem endpoint de publicação no runtime. Na Azure, o pacote Flex precisa passar pelo OneDeploy, por isso existem o SAS e o monitor assíncrono.
+
+## Deploy sem inputs e sem gate de rota (05/12/2026)
+
+**Status:** aceito. Atualiza o `onedeploy-gate`, o bootstrap controlado (AZ-CD-04) e o modo `diagnose`; as decisões e evidências anteriores permanecem como registro histórico.
+
+**Contexto:** a rota OneDeploy via ARM foi homologada (Hosted Proof, runs 47374707434 e 47378422491; publicação regular no lifecycle de 04/12/2026). O `onedeploy-gate` conferia apenas o formato SHA-256 de `ONEDEPLOY_ROUTE_ACCEPTANCE_SHA256`, sem ler a evidência correspondente. Na prática, exigia que o primeiro deployment de cada repositório usasse um input de bootstrap e que alguém registrasse um hash manualmente.
+
+**Decisão:**
+
+- `deploy.yml` sem inputs, com a mesma interface do AWS-001.
+- Sai o gate e a variável. A garantia passa a ser a verificação efetiva da rota em toda publicação, já existente e fail-closed: pacote no blob idêntico ao do bundle aprovado; User Delegation SAS de leitura do blob exato, https, 10 min; sondas positivas e negativas da origem; `access-check` do site; autenticação básica (SCM e FTP) desabilitada; OneDeploy ARM até o estado final; indexação das Functions esperadas; aceite com no-op e sondas.
+- O diagnóstico do `diagnose` passa ao aceite normal: com mudanças no no-op, roda também o plan sem refresh; as sondas rodam mesmo quando o no-op falha.
+
+**Consequências:** a aprovação humana do `lab-deploy`, o OIDC por environment, o bundle WORM e a integridade do saved plan permanecem inalterados. Nenhuma permissão nova. O diagnóstico sem apply de um LAB existente deixa de existir como modo separado: um `Deploy` sobre um LAB íntegro produz plan sem mudanças, e o aceite mostra qualquer divergência.
+

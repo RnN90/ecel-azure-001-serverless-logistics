@@ -1,5 +1,5 @@
 output "shipment_api" {
-  value = "${azurerm_api_management.gateway.gateway_url}/logistics/shipments/events"
+  value = "${module.api.gateway_url}/logistics/shipments/events"
 }
 
 output "host_storage" {

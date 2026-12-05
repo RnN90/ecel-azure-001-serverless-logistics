@@ -48,13 +48,15 @@ Event Grid, Service Bus, Cosmos DB, Log Analytics, Application Insights e contas
 
 ## Repositório, módulos e backend
 
-O root `terraform/environments/lab/` fixa Terraform 1.15.8, AzureRM 5.14.0, lockfile e backend parcial. Ele compõe três módulos locais:
+O root `terraform/environments/lab/` fixa Terraform 1.15.8, AzureRM 5.14.0, lockfile e backend parcial. Ele compõe módulos do catálogo `ecel-modules` v0.2.0 (ADR-015), todos fixados pelo SHA completo do commit do release:
 
-- `event-transport`: topic, namespace, queue, dead-letter e subscription;
-- `shipment-store`: conta, database, container e roles Cosmos;
-- `flex-app`: plan FC1, storage, identidade e Function, usado duas vezes.
+- `transport` (`modules/azure/event-grid-servicebus`): topic, namespace, fila `shipments`, dead-letter e subscription de `shipment.status.updated`;
+- `shipments` (`modules/azure/cosmos-sql-serverless`): conta, database `logistics`, container `shipments` e roles Cosmos;
+- `monitoring` (`modules/azure/log-analytics-app-insights`): workspace e Application Insights;
+- `ingestion` e `consumer` (`modules/azure/function-app-flex`): plan FC1, storage, identidade e Function;
+- `api` (`modules/azure/apim-consumption-api`): APIM por ciclo, API, operação e a policy de `policy.xml.tftpl`.
 
-APIM, monitoramento e concessões entre módulos ficam no root. Antes de criar qualquer recurso, um `precondition` exige os hashes das evidências de plataforma e capacidade. `resource_provider_registrations = "none"` impede que a pipeline registre providers. O resource group `rg-ecel-azure001-lab` pertence à Federation e não ao state do LAB.
+`moved.tf` registra a correspondência com os endereços anteriores. Configuração dos providers (incluindo `features` de APIM e Application Insights), concessões entre módulos e a policy da API ficam no root. Antes de criar qualquer recurso, um `precondition` exige os hashes das evidências de plataforma e capacidade. `resource_provider_registrations = "none"` impede que a pipeline registre providers. O resource group `rg-ecel-azure001-lab` pertence à Federation e não ao state do LAB.
 
 O state fica na key `labs/azure-001/lab/terraform.tfstate` do container `tfstate-azure001`, com lease nativo, `use_azuread_auth` e OIDC. Os saved plans ficam no container `saved-plans-azure001`, com WORM desbloqueado de 1 dia. O storage da Federation fica em East US, e o workload, em East US 2.
 

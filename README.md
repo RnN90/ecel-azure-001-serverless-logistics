@@ -56,16 +56,17 @@ As certificações-alvo ainda não foram definidas. Esta tabela não afirma cobe
 
 ## Exercício local
 
-`make quality` usa Python 3.13.18, Terraform 1.15.8, AzureRM 5.14.0, Gitleaks, actionlint e o lock de qualidade do ECEL Template, todos verificados por SHA-256 em `governance/`. `make release` acrescenta a auditoria de vulnerabilidades dos locks e o pacote implantável e exige acesso ao índice oficial, sem credenciais cloud.
+`make quality` usa Python 3.13.18, Terraform 1.15.8, AzureRM 5.14.0, actionlint e o lock de qualidade do ECEL Template, todos verificados por SHA-256 em `governance/`. O gate `secrets` fica DEFERRED até 28/12/2026 pela RS-003 (ECEL-FND-013): o Gitleaks 8.24.3 do lock só tem a integridade verificada e nunca é executado. Com credenciais cloud no ambiente ou depois do prazo, o gate fica BLOCKED (exit 3), sem renovação automática. Controles compensatórios: GitHub Secret Scanning, Push Protection e revisão humana do diff. DEFERRED não conta como PASS: a conformidade integral é PARCIAL. `make release` acrescenta a auditoria de vulnerabilidades dos locks e o pacote implantável e exige acesso ao índice oficial, sem credenciais cloud.
 
 ```sh
 python3 -B scripts/bootstrap_ci.py "$TOOLCHAIN"   # diretório novo
+make terraform-modules TERRAFORM="$TOOLCHAIN/bin/terraform"   # única etapa com rede: módulos do catálogo por SHA
 make release PYTHON="$TOOLCHAIN/bin/python3.13" UV="$TOOLCHAIN/bin/uv" \
-  TERRAFORM="$TOOLCHAIN/bin/terraform" GITLEAKS="$TOOLCHAIN/bin/gitleaks" \
+  TERRAFORM="$TOOLCHAIN/bin/terraform" \
   ACTIONLINT="$TOOLCHAIN/bin/actionlint"
 ```
 
-Com um mirror local do provider correspondente ao lock, informe `PROVIDER_MIRROR=<diretório>`. Sem ele, o `init` usa o registry e verifica os hashes do `.terraform.lock.hcl`. O Terraform usa `init -backend=false -lockfile=readonly` e `validate`, sem credenciais.
+Os módulos vêm do catálogo [ecel-modules](https://github.com/RnN90/ecel-modules) v0.2.0, fixados pelo SHA completo do commit do release. `make terraform-modules` os adquire com `terraform get`. Os gates seguintes (`scripts/remote_modules.py`) conferem cada chamada `module` do HCL contra o manifest da aquisição, o SHA do clone e o conteúdo de cada cópia, e recusam módulos ausentes, divergentes ou alterados. Com um mirror local do provider correspondente ao lock, informe `PROVIDER_MIRROR=<diretório>`. Sem ele, o `init` usa o registry e verifica os hashes do `.terraform.lock.hcl`. O Terraform usa `init -backend=false -lockfile=readonly -get=false` e `validate`, sem credenciais. O Trivy analisa o root, com os módulos resolvidos pelo manifest, e cada módulo verificado.
 
 `requirements.in` fixa as dependências diretas de cada Function. `requirements.lock` fixa a árvore transitiva com hashes, somente wheels, para Linux x86_64 e CPython 3.13. Para revisar uma atualização de dependência:
 

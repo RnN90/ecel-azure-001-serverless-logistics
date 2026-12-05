@@ -29,11 +29,16 @@ jobs:
             && { echo "credencial cloud no job de qualidade" >&2; exit 3; } || true
       - name: Bootstrap da toolchain fixada (SHA-256)
         run: python3 -B scripts/bootstrap_ci.py "$TOOLCHAIN"
+      - name: Módulos do catálogo fixados por SHA (única etapa com rede)
+        run: |
+          # terraform get adquire os módulos Git do ecel-modules (manifest em terraform/environments/lab/.terraform,
+          # ignorado pelo Git). Os gates seguintes conferem HCL, manifest, SHA e conteúdo e não acessam a rede.
+          env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" LANG=C.UTF-8 make terraform-modules TERRAFORM="$TOOLCHAIN/bin/terraform"
       - name: Quality Gates e release (fail-closed)
         run: |
           env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" LANG=C.UTF-8 \
             make release PYTHON="$TOOLCHAIN/bin/python3.13" UV="$TOOLCHAIN/bin/uv" \
-            TERRAFORM="$TOOLCHAIN/bin/terraform" GITLEAKS="$TOOLCHAIN/bin/gitleaks" \
+            TERRAFORM="$TOOLCHAIN/bin/terraform" \
             ACTIONLINT="$TOOLCHAIN/bin/actionlint" TRIVY="$TOOLCHAIN/bin/trivy"
       - name: Evidence summary
         if: ${{ always() }}

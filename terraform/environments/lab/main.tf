@@ -32,62 +32,57 @@ resource "terraform_data" "readiness" {
 }
 
 module "transport" {
-  source = "../../modules/event-transport"
+  source = "git::https://github.com/RnN90/ecel-modules.git//modules/azure/event-grid-servicebus?ref=0b0aebb9c283b6ab96e11555a110efe64e91b83f"
 
   name_prefix              = local.prefix
   location                 = local.location
   resource_group_name      = local.resource_group_name
   dead_letter_account_name = "staz001dl${local.suffix}"
+  queue_name               = "shipments"
+  subscription_name        = "shipments"
+  included_event_types     = ["shipment.status.updated"]
   tags                     = local.tags
 
   depends_on = [terraform_data.readiness]
 }
 
 module "shipments" {
-  source = "../../modules/shipment-store"
+  source = "git::https://github.com/RnN90/ecel-modules.git//modules/azure/cosmos-sql-serverless?ref=0b0aebb9c283b6ab96e11555a110efe64e91b83f"
 
   account_name        = "${local.prefix}-db"
   location            = local.location
   resource_group_name = local.resource_group_name
   subnet_id           = var.workload_subnet_id
+  database_name       = "logistics"
+  container_name      = "shipments"
+  partition_key_path  = "/shipment_id"
+  writer_role_name    = "${local.prefix}-db-shipment-writer"
   tags                = local.tags
 
   depends_on = [terraform_data.readiness]
 }
 
-resource "azurerm_log_analytics_workspace" "lab" {
-  name                         = "${local.prefix}-logs"
-  location                     = local.location
-  resource_group_name          = local.resource_group_name
-  sku                          = "PerGB2018"
-  retention_in_days            = 30
-  daily_quota_gb               = 0.5
-  local_authentication_enabled = false
-  tags                         = local.tags
+module "monitoring" {
+  source = "git::https://github.com/RnN90/ecel-modules.git//modules/azure/log-analytics-app-insights?ref=0b0aebb9c283b6ab96e11555a110efe64e91b83f"
+
+  workspace_name            = "${local.prefix}-logs"
+  application_insights_name = "${local.prefix}-monitor"
+  location                  = local.location
+  resource_group_name       = local.resource_group_name
+  tags                      = local.tags
 
   depends_on = [terraform_data.readiness]
 }
 
-resource "azurerm_application_insights" "lab" {
-  name                         = "${local.prefix}-monitor"
-  location                     = local.location
-  resource_group_name          = local.resource_group_name
-  workspace_id                 = azurerm_log_analytics_workspace.lab.id
-  application_type             = "web"
-  local_authentication_enabled = false
-  daily_data_cap_in_gb         = 1
-  tags                         = local.tags
-}
-
 module "ingestion" {
-  source = "../../modules/flex-app"
+  source = "git::https://github.com/RnN90/ecel-modules.git//modules/azure/function-app-flex?ref=0b0aebb9c283b6ab96e11555a110efe64e91b83f"
 
   name                                   = "${local.prefix}-in"
   resource_group_name                    = local.resource_group_name
   location                               = local.location
   storage_name                           = "staz001in${local.suffix}"
   subnet_id                              = var.workload_subnet_id
-  application_insights_connection_string = azurerm_application_insights.lab.connection_string
+  application_insights_connection_string = module.monitoring.connection_string
   max_instances                          = var.max_instances_per_app
   tags                                   = local.tags
   app_settings = {
@@ -97,12 +92,12 @@ module "ingestion" {
     tenant_id      = var.tenant_id
     app_client_id  = var.backend_client_id
     audience       = local.backend_audience
-    apim_principal = azurerm_api_management.gateway.identity[0].principal_id
+    apim_principal = module.api.principal_id
   }
 }
 
 module "consumer" {
-  source = "../../modules/flex-app"
+  source = "git::https://github.com/RnN90/ecel-modules.git//modules/azure/function-app-flex?ref=0b0aebb9c283b6ab96e11555a110efe64e91b83f"
   # O AzAPI não serializa a VNet integration por subnet como o AzureRM (locks.ByID): os dois sites
   # compartilham a subnet do workload e são criados em sequência.
   depends_on = [module.ingestion]
@@ -112,7 +107,7 @@ module "consumer" {
   location                               = local.location
   storage_name                           = "staz001out${local.suffix}"
   subnet_id                              = var.workload_subnet_id
-  application_insights_connection_string = azurerm_application_insights.lab.connection_string
+  application_insights_connection_string = module.monitoring.connection_string
   max_instances                          = var.max_instances_per_app
   tags                                   = local.tags
   app_settings = {
@@ -142,7 +137,7 @@ resource "azurerm_role_assignment" "receiver" {
 resource "azurerm_role_assignment" "monitoring" {
   for_each = { ingestion = module.ingestion.principal_id, consumer = module.consumer.principal_id }
 
-  scope                = azurerm_application_insights.lab.id
+  scope                = module.monitoring.application_insights_id
   role_definition_name = "Monitoring Metrics Publisher"
   principal_id         = each.value
   principal_type       = "ServicePrincipal"
@@ -161,5 +156,5 @@ resource "azurerm_cosmosdb_sql_role_assignment" "projection" {
   account_name        = module.shipments.account_name
   scope               = module.shipments.data_scope
   principal_id        = module.consumer.principal_id
-  role_definition_id  = module.shipments.consumer_role_id
+  role_definition_id  = module.shipments.writer_role_id
 }

@@ -1,12 +1,28 @@
-"""AZ-CD-06: Trivy fixado e controle compensatório do TFLint (proposta b), sem rede nem credenciais."""
+"""AZ-CD-06: Trivy fixado e controle compensatório do TFLint (proposta b), sem rede nem credenciais.
+
+Os módulos vêm do ecel-modules, fixados por SHA: os controles abaixo leem o conteúdo efetivamente consumido,
+conferido por scripts/remote_modules.py contra HCL, manifest e commit (exige `make terraform-modules` antes).
+"""
 
 import json
 import re
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TERRAFORM = ROOT / "terraform"
-DIRECTORIES = sorted({path.parent for path in TERRAFORM.rglob("*.tf")})
+sys.path.insert(0, str(ROOT / "scripts"))
+from remote_modules import acquired_modules, declared_modules
+
+MODULES = acquired_modules()
+FLEX = [path for key, path in MODULES.items() if key in {"ingestion", "consumer"}]
+DIRECTORIES = sorted(
+    {
+        path.parent
+        for path in (TERRAFORM / "environments").rglob("*.tf")
+        if ".terraform" not in path.parts
+    }
+)
 
 
 def _source(directory: Path) -> str:
@@ -62,40 +78,56 @@ def test_every_variable_and_local_is_used() -> None:
 
 
 def test_versions_and_module_sources_are_pinned() -> None:
-    """A root fixa versões exatas; módulos declaram a faixa compatível; sources só locais."""
+    """A root fixa versões exatas; módulos só do ecel-modules, fixados pelo SHA completo e todos o mesmo release."""
     for directory in DIRECTORIES:
         text = _source(directory)
-        root = directory.parent.name == "environments"
         versions = re.findall(r'(?<!\w)version\s*=\s*"([=<>][^"]+)"', text)
-        azapi = "flex-app" in directory.name or root
-        expected = (["= 5.14.0"] if root else [">= 5.14.0, < 6.0"]) + (
-            (["= 2.14.0"] if root else [">= 2.14.0, < 3.0"]) if azapi else []
-        )
-        assert versions == expected, directory
-        required = re.findall(r'required_version\s*=\s*"([^"]+)"', text)
-        assert required == (["= 1.15.8"] if root else []), directory
-        for source in re.findall(r'^\s*source\s*=\s*"([^"]+)"', text, re.MULTILINE):
-            assert source in {"hashicorp/azurerm", "Azure/azapi"} or source.startswith(
-                "../"
-            ), source
+        assert versions == ["= 5.14.0", "= 2.14.0"], directory
+        assert re.findall(r'required_version\s*=\s*"([^"]+)"', text) == ["= 1.15.8"]
+    sources = declared_modules()
+    assert set(sources) == {
+        "transport",
+        "shipments",
+        "monitoring",
+        "ingestion",
+        "consumer",
+        "api",
+    }
+    refs = {
+        re.fullmatch(
+            r"git::https://github\.com/RnN90/ecel-modules\.git//modules/azure/[a-z-]+\?ref=([0-9a-f]{40})",
+            source,
+        ).group(1)  # type: ignore[union-attr]
+        for source in sources.values()
+    }
+    assert len(refs) == 1, refs
+    assert set(MODULES) == set(sources)
 
 
 def test_azapi_is_limited_to_the_flex_sites() -> None:
     """AzAPI só nos Microsoft.Web/sites das Flex Functions, com API version fixada; o resto segue AzureRM."""
+    consumed = [path for path in MODULES.values()] + [TERRAFORM / "environments/lab"]
     found = [
-        (path.relative_to(TERRAFORM).as_posix(), kind, name)
-        for path in sorted(TERRAFORM.rglob("*.tf"))
-        if ".terraform" not in path.parts
+        (key, kind, name)
+        for key, directory in [
+            *MODULES.items(),
+            ("root", TERRAFORM / "environments/lab"),
+        ]
+        for path in sorted(directory.glob("*.tf"))
         for kind, name in re.findall(
             r'^resource\s+"(azapi_[a-z_]+)"\s+"([^"]+)"', path.read_text(), re.MULTILINE
         )
     ]
-    assert found == [
-        ("modules/flex-app/main.tf", "azapi_resource", "app"),
-        ("modules/flex-app/main.tf", "azapi_update_resource", "basic_auth"),
-        ("modules/flex-app/main.tf", "azapi_update_resource", "auth"),
-    ]
-    text = (TERRAFORM / "modules/flex-app/main.tf").read_text()
+    assert sorted(found) == sorted(
+        (key, kind, name)
+        for key in ("ingestion", "consumer")
+        for kind, name in [
+            ("azapi_resource", "app"),
+            ("azapi_update_resource", "basic_auth"),
+            ("azapi_update_resource", "auth"),
+        ]
+    )
+    text = (FLEX[0] / "main.tf").read_text()
     assert re.findall(r'type\s*=\s*"(Microsoft\.Web/[^"]+)"', text) == [
         "Microsoft.Web/sites@2024-11-01",
         "Microsoft.Web/sites/basicPublishingCredentialsPolicies@2024-11-01",
@@ -109,8 +141,9 @@ def test_azapi_is_limited_to_the_flex_sites() -> None:
     ]
     others = [
         path
-        for path in TERRAFORM.rglob("*.tf")
-        if path.name != "main.tf" or path.parent.name != "flex-app"
+        for directory in consumed
+        for path in directory.glob("*.tf")
+        if not (path.name == "main.tf" and directory in FLEX)
         if re.search(r"ignore_changes\s*=", path.read_text())
     ]
     assert others == []
@@ -120,26 +153,34 @@ def test_azapi_is_limited_to_the_flex_sites() -> None:
 
 
 def test_trivy_exception_is_single_scoped_and_expiring() -> None:
-    """AVD-AZU-0010: uma única supressão inline, no network_rules do runtime storage, com expiração."""
-    found = [
-        (path.relative_to(ROOT).as_posix(), number, line.strip())
+    """AVD-AZU-0010: uma única supressão inline, no network_rules do runtime storage do Function App, com expiração."""
+    repository = [
+        path.relative_to(ROOT).as_posix()
         for path in sorted(ROOT.rglob("*"))
         if path.is_file()
         and ".git" not in path.parts
+        and ".terraform" not in path.parts
         and path.suffix in {".tf", ".hcl", ".yaml", ".yml", ""}
-        for number, line in enumerate(path.read_text(errors="ignore").splitlines(), 1)
+        and "trivy:ignore" in path.read_text(errors="ignore")
+    ]
+    assert repository == []
+    found = [
+        (key, path.name, number, line.strip())
+        for key, directory in MODULES.items()
+        for path in sorted(directory.rglob("*"))
+        if path.is_file() and path.suffix in {".tf", ".hcl"}
+        for number, line in enumerate(path.read_text().splitlines(), 1)
         if "trivy:ignore" in line
     ]
-    assert [(p, l) for p, _, l in found] == [
-        (
-            "terraform/modules/flex-app/main.tf",
-            "#trivy:ignore:AVD-AZU-0010:exp:2026-12-28",
-        )
+    assert sorted((key, name, line) for key, name, _, line in found) == [
+        (key, "main.tf", "#trivy:ignore:AVD-AZU-0010:exp:2026-12-28")
+        for key in ("consumer", "ingestion")
     ]
-    lines = (ROOT / found[0][0]).read_text().splitlines()
-    block = lines[found[0][1] : found[0][1] + 4]
-    assert block[0].strip() == "network_rules {"
-    assert 'bypass                     = ["None"]' in block[2]
+    for key, name, number, _ in found:
+        lines = (MODULES[key] / name).read_text().splitlines()
+        block = lines[number : number + 4]
+        assert block[0].strip() == "network_rules {"
+        assert 'bypass                     = ["None"]' in block[2]
     assert (
         not list(ROOT.glob(".trivyignore*"))
         and "trivyignore" not in (ROOT / "Makefile").read_text()
@@ -148,26 +189,22 @@ def test_trivy_exception_is_single_scoped_and_expiring() -> None:
 
 def test_event_subscription_waits_for_both_delivery_assignments() -> None:
     """A subscription só é criada depois dos assignments de entrega e dead-letter (sem esperas fixas)."""
-    text = _source(TERRAFORM / "modules/event-transport")
+    text = _source(MODULES["transport"])
     block = text[text.index('resource "azurerm_eventgrid_event_subscription"') :]
     assert (
         "depends_on = [azurerm_role_assignment.queue_delivery, azurerm_role_assignment.deadletter_delivery]"
         in block
     )
-    assert "time_sleep" not in _source(TERRAFORM / "modules/event-transport")
+    assert "time_sleep" not in _source(MODULES["transport"])
 
 
 def test_api_children_are_serialized_behind_the_security_policy() -> None:
     """Operação e policy da mesma API nunca em paralelo: a operação depende da policy (sem retries nem esperas)."""
-    text = _source(TERRAFORM / "environments/lab")
-    block = text[
-        text.index('resource "azurerm_api_management_api_operation" "submit"') :
-    ]
+    text = _source(MODULES["api"])
+    block = text[text.index('resource "azurerm_api_management_api_operation" "this"') :]
     block = block[: block.index("\n}") + 2]
-    assert "depends_on = [azurerm_api_management_api_policy.security]" in block
-    policy = text[
-        text.index('resource "azurerm_api_management_api_policy" "security"') :
-    ]
+    assert "depends_on = [azurerm_api_management_api_policy.this]" in block
+    policy = text[text.index('resource "azurerm_api_management_api_policy" "this"') :]
     assert "azurerm_api_management_api_operation" not in policy[: policy.index("\n}")]
 
 
@@ -179,12 +216,13 @@ def test_generated_application_insights_rule_is_not_managed_by_provider() -> Non
 
 def test_apim_name_is_stable_per_cycle_without_purge() -> None:
     """Nome do APIM por ciclo: UUID do terraform_data no create, sem input/triggers (nunca substituído no ciclo)."""
-    text = (TERRAFORM / "environments/lab/api.tf").read_text()
+    text = (MODULES["api"] / "main.tf").read_text()
     assert 'resource "terraform_data" "cycle" {}' in text
     assert re.search(
-        r'name\s*=\s*"\$\{local\.prefix\}-api-\$\{substr\(replace\(terraform_data\.cycle\.id, "-", ""\), 0, 8\)\}"',
+        r'name\s*=\s*"\$\{var\.name_prefix\}-api-\$\{substr\(replace\(terraform_data\.cycle\.id, "-", ""\), 0, 8\)\}"',
         text,
     )
+    assert "triggers" not in text and "terraform_data.cycle" in text
     lab = _source(TERRAFORM / "environments/lab")
     assert re.search(r"purge_soft_delete_on_destroy\s*=\s*false", lab)
     assert re.search(r"recover_soft_deleted\s*=\s*false", lab)
@@ -196,7 +234,7 @@ def test_site_config_exception_matches_the_real_get_contract() -> None:
         ROOT / "tests" / "fixtures" / "azure-responses" / "site-get-siteconfig.json"
     )
     observed = json.loads(fixture.read_text())
-    text = (TERRAFORM / "modules/flex-app/main.tf").read_text()
+    text = (FLEX[0] / "main.tf").read_text()
     block = text[
         text.index("site_config = merge({") + len("site_config = merge({") : text.index(
             "}, local.scm_restrictions...)"

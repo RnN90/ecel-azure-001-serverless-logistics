@@ -1,6 +1,5 @@
 PYTHON ?= python3.13
 TERRAFORM ?= terraform
-GITLEAKS ?= gitleaks
 ACTIONLINT ?= actionlint
 TRIVY ?= trivy
 UV ?= uv
@@ -9,7 +8,7 @@ ROOT := terraform/environments/lab
 PY_PATHS := src functions tests scripts
 
 .PHONY: quality release repository-check workflow-check python-check terraform-fmt terraform-validate \
-	terraform-security package secret-check dependency-check release-package
+	terraform-modules terraform-security package secret-check dependency-check release-package
 
 quality: repository-check workflow-check python-check terraform-fmt terraform-validate terraform-security secret-check package
 
@@ -27,32 +26,45 @@ python-check:
 	$(PYTHON) -B -c 'import sys; assert (3, 13, 18) <= sys.version_info[:3] < (3, 14)'
 	$(PYTHON) -m ruff format --check $(PY_PATHS)
 	$(PYTHON) -m ruff check $(PY_PATHS)
-	$(PYTHON) -m mypy src scripts/package.py scripts/pipeline.py
+	$(PYTHON) -m mypy src scripts/package.py scripts/pipeline.py scripts/remote_modules.py scripts/secrets_gate.py
 	PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 $(PYTHON) -B -m pytest -q
 
 terraform-fmt:
 	$(TERRAFORM) fmt -check -recursive terraform
 
+# Aquisição (única etapa com rede): módulos do ecel-modules fixados por SHA, em terraform/environments/lab/.terraform.
+terraform-modules:
+	env -u TF_DATA_DIR CHECKPOINT_DISABLE=1 $(TERRAFORM) -chdir=$(ROOT) get -no-color
+
+# Confere HCL, manifest, SHA e conteúdo dos módulos adquiridos e usa só eles (init -get=false).
 terraform-validate:
-	@set -eu; export TF_DATA_DIR=$$(mktemp -d); trap 'rm -rf "$$TF_DATA_DIR"' EXIT; \
+	@set -eu; $(PYTHON) -B scripts/remote_modules.py > /dev/null; \
+		export TF_DATA_DIR=$$(mktemp -d); trap 'rm -rf "$$TF_DATA_DIR"' EXIT; \
 		export CHECKPOINT_DISABLE=1 TF_IN_AUTOMATION=1; \
+		mkdir "$$TF_DATA_DIR/modules"; cp $(ROOT)/.terraform/modules/modules.json "$$TF_DATA_DIR/modules/"; \
 		if [ -n "$(PROVIDER_MIRROR)" ]; then \
-			$(TERRAFORM) -chdir=$(ROOT) init -backend=false -input=false -lockfile=readonly -no-color -plugin-dir="$(PROVIDER_MIRROR)"; \
+			$(TERRAFORM) -chdir=$(ROOT) init -backend=false -input=false -lockfile=readonly -get=false -no-color -plugin-dir="$(PROVIDER_MIRROR)"; \
 		else \
-			$(TERRAFORM) -chdir=$(ROOT) init -backend=false -input=false -lockfile=readonly -no-color; \
+			$(TERRAFORM) -chdir=$(ROOT) init -backend=false -input=false -lockfile=readonly -get=false -no-color; \
 		fi; \
 		$(TERRAFORM) -chdir=$(ROOT) validate -no-color; \
 		$(TERRAFORM) -chdir=$(ROOT) test -no-color
 
 # AZ-CD-06: Trivy 0.77.0 fixado por SHA-256, checks embutidos no binário (sem download), HIGH/CRITICAL bloqueiam.
 terraform-security:
-	@set -eu; export TRIVY_CACHE_DIR=$$(mktemp -d); trap 'rm -rf "$$TRIVY_CACHE_DIR"' EXIT; \
+	@set -eu; $(PYTHON) -B scripts/remote_modules.py > /dev/null; \
+		export TRIVY_CACHE_DIR=$$(mktemp -d); trap 'rm -rf "$$TRIVY_CACHE_DIR"' EXIT; \
 		test "$$($(TRIVY) --version | head -1)" = "Version: 0.77.0"; \
 		TRIVY_DISABLE_TELEMETRY=true TRIVY_SKIP_VERSION_CHECK=true \
-			$(TRIVY) config --skip-check-update --exit-code 1 --severity HIGH,CRITICAL terraform
+			$(TRIVY) config --skip-check-update --exit-code 1 --severity HIGH,CRITICAL terraform; \
+		for module in $$($(PYTHON) -B scripts/remote_modules.py); do \
+			TRIVY_DISABLE_TELEMETRY=true TRIVY_SKIP_VERSION_CHECK=true \
+				$(TRIVY) config --skip-check-update --exit-code 1 --severity HIGH,CRITICAL "$$module"; \
+		done
 
+# RS-003 / ECEL-FND-013: DEFERRED até 28/12/2026, sem executar o scanner afetado; BLOCKED fora do escopo ou do prazo.
 secret-check:
-	$(GITLEAKS) dir --redact --no-banner .
+	$(PYTHON) -B scripts/secrets_gate.py
 
 # ZIP fonte: inspeção e referência de hash. Duas gerações idênticas comprovam a reprodutibilidade.
 package:

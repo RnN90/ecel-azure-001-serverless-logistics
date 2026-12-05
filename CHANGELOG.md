@@ -2,6 +2,55 @@
 
 ## Unreleased
 
+### Gate secrets alinhado à RS-003 (ECEL-FND-013)
+
+- **Decisão.** O owner autorizou em 05/12/2026 o mesmo tratamento homologado no AWS-001 e no ecel-modules:
+  - `secret-check` executa `scripts/secrets_gate.py`, que retorna DEFERRED sem executar o Gitleaks 8.24.3;
+  - com credenciais cloud no ambiente, ou depois de 28/12/2026, o gate fica BLOCKED (exit 3);
+  - a exceção não tem renovação automática.
+- **Execução.** O bootstrap só verifica a integridade do artefato e não executa o binário. A variável `GITLEAKS` saiu do Makefile, do workflow de qualidade e do README.
+- **Resultado.** DEFERRED não conta como PASS: a conformidade integral é PARCIAL.
+- **Controles compensatórios** conferidos no repositório em 05/12/2026: GitHub Secret Scanning e Push Protection habilitados, mais a revisão humana do diff.
+- **Ocorrências registradas.** O `make release` do workflow `quality-gates.yml` executou `gitleaks dir --redact` no runner do GitHub em 18 execuções, todas sem credenciais cloud e com resultado `no leaks found`:
+  - CI: 47444609641, 47451021371, 47453740084, 47454643409, 47455900071, 47526355996, 47527153380, 47527477784, 47527583714 e 47543398139;
+  - Deploy: 47450736303, 47458537977 e 47527896616;
+  - Cleanup: 47452158340, 47454382304, 47459992623, 47527754304 e 47528838192.
+  
+  As execuções vão de 04/12/2026 23:11Z a 05/12/2026 16:40Z e cobrem os commits do baseline até o primeiro push deste PR. A partir deste commit, nenhum caminho executa o binário.
+
+### Módulos consumidos do ecel-modules v0.2.0 (Phase 02.1.2)
+
+- **Composição.** O root consome do catálogo, pelo SHA completo do release:
+  - `event-grid-servicebus`, `cosmos-sql-serverless` e `function-app-flex`, antes os módulos locais `event-transport`, `shipment-store` e `flex-app`;
+  - `log-analytics-app-insights` e `apim-consumption-api`, antes recursos do root.
+- **Código local removido.** `terraform/modules` foi removido, assim como os runs de contrato dos módulos em `consumer_access` e `deadletter_scope`. Esses runs migraram para o catálogo sem alteração de asserts. Fica no LAB o run de composição `lab_plans_without_runner_ip`.
+- **Endereços.** `module.ingestion` e `module.consumer` não mudam. Os demais seguem `moved.tf`:
+  - APIM, API, operação, policy e `terraform_data.cycle` → `module.api.*`;
+  - workspace e Application Insights → `module.monitoring.*`;
+  - fila e subscription → `.this`;
+  - database e container → `.this`;
+  - role de escrita → `.writer`.
+  
+  O cleanup localiza o Application Insights em `module.monitoring.azurerm_application_insights.this` para reconciliar a regra e o action group gerados.
+- **Aquisição separada da validação.**
+  - `make terraform-modules`, ou o passo do CI, executa o `terraform get`.
+  - `scripts/remote_modules.py` confere sem rede cada chamada `module` do HCL contra o manifest (sem keys duplicadas nem entradas extras), a fonte, o diretório e a árvore do commit fixado:
+    - clone sem alterações, nem arquivos ignorados;
+    - cópias com exatamente os arquivos não ocultos do commit;
+    - symlinks recusados.
+    
+    A única diferença tolerada é a da aquisição nativa, e `tests/test_remote_modules.py` cobre os casos de recusa. A verificação é a mesma do AWS-001.
+  - `terraform-validate` usa `init -get=false`.
+  - `terraform-security` analisa o root e cada módulo verificado.
+  - Os testes de higiene leem o conteúdo efetivamente consumido.
+- **Controles preservados** no conteúdo consumido e conferidos pelos testes:
+  - serialização policy → operação do APIM (412);
+  - nome do APIM por ciclo, sem purge;
+  - `disable_generated_rule = false`;
+  - AzAPI restrito aos sites Flex, com a única exceção de `ignore_changes`;
+  - exceção AVD-AZU-0010 única e com expiração;
+  - subscription criada após as duas role assignments.
+
 ### Cleanup: inventário do RG distingue índice ARM de recurso existente
 
 - O cleanup 47459992623 aplicou o destroy (44 destruídos) e recusou em seguida: "outros recursos no RG do LAB". Nenhuma escrita no RG além do Terraform e do Azure Smart Alerts (regra e action group gerados), e nenhuma operação iniciada após a recusa. A exclusão assíncrona do Cosmos DB (`Accepted` 01:18:01Z) só ficou `Succeeded` no ARM às 01:26:27Z, 16 s depois do `az resource list`. O índice listou recurso que o Terraform já destruíra.

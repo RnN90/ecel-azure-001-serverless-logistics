@@ -1,0 +1,27 @@
+{
+  "minTlsVersion": "1.2",
+  "scmMinTlsVersion": "1.2",
+  "ftpsState": "Disabled",
+  "remoteDebuggingEnabled": false,
+  "ipSecurityRestrictionsDefaultAction": null,
+  "scmIpSecurityRestrictionsDefaultAction": null,
+  "scmIpSecurityRestrictionsUseMain": false,
+  "ipSecurityRestrictions": [
+    {
+      "action": "Allow",
+      "description": "Allow all access",
+      "ipAddress": "Any",
+      "name": "Allow all",
+      "priority": 2147483647
+    }
+  ],
+  "scmIpSecurityRestrictions": [
+    {
+      "action": "Allow",
+      "description": "Allow all access",
+      "ipAddress": "Any",
+      "name": "Allow all",
+      "priority": 2147483647
+    }
+  ]
+}

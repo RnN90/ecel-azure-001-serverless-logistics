@@ -1,0 +1,98 @@
+# Arquitetura do AZURE-001
+
+O AZURE-001 reproduz na Azure o núcleo do AWS-001, com o mesmo contrato v1 e os mesmos casos de teste. A implementação local foi homologada como LOCAL_RELEASE_READY em 02/12/2026. O LAB usa dados sintéticos, Terraform, Python e GitHub Actions como destino de CI/CD. Deployment, exercício cloud, assessment e teardown dependem de autorizações posteriores. [ADR do núcleo](decisions/001-nucleo-serverless.md)
+
+## Fluxo e contrato
+
+```mermaid
+flowchart LR
+    A[Cliente Entra com app role] -->|POST com token| B[APIM Consumption]
+    B -->|Managed Identity, audience fixo| C[Function Flex de ingestão]
+    C -->|CloudEvents 1.0| D[Event Grid custom topic]
+    D -->|identidade do topic| E[Service Bus queue]
+    D -. falha de entrega .-> F[Blob dead-letter privado]
+    E -->|PeekLock, 1 mensagem| G[Function Flex consumidora]
+    E -. MaxDeliveryCount 10 .-> H[DeadLetterQueue]
+    G -->|transactional batch| I[(Cosmos DB NoSQL Serverless)]
+```
+
+O produtor chama `POST /logistics/shipments/events` com token Entra e app role `Shipment.Submit`. O [contrato v1](../contracts/v1/README.md) é byte a byte o do AWS-001 aprovado em `d7764d4` (árvore `contracts/v1` `7a7538f`). Ele define os oito campos, o limite de 4 KiB, as transições `CREATED → IN_TRANSIT → DELIVERED`, a ordenação por sequência e o SHA-256 canônico. O CloudEvent envolve o evento sem alterá-lo.
+
+A ingestão responde 202 somente após a confirmação do Event Grid. Uma falha ou resposta ambígua gera 503, e o cliente repete o mesmo `event_id`. A consumidora é a única escritora. Num transactional batch na partição `/shipment_id`, ela cria o recibo `event:<event_id>` e cria ou avança a projeção com `if_match_etag`. Em 409/412 ou resposta ambígua, relê recibo e projeção, e somente um hash idêntico permite ack. 429 tem retry limitado que respeita `x-ms-retry-after-ms`. Gap, conflito e falha inconclusiva lançam exceção: o host devolve a mensagem, e o Service Bus a leva à DLQ depois de 10 entregas.
+
+## Equivalência com o AWS-001
+
+| AWS-001 | AZURE-001 | Diferença justificada |
+| --- | --- | --- |
+| HTTP API com IAM/SigV4 | APIM Consumption com `validate-azure-ad-token` | O cliente usa token Entra com app role. O APIM chama o backend por Managed Identity, e o Easy Auth da Function rejeita acesso direto (401). |
+| Lambda de ingestão | Function Flex Python 3.13, HTTP | Identidade de storage separada da identidade de negócio. Rede pública somente na ingestão, protegida pelo Easy Auth. |
+| EventBridge + DLQ do target | Event Grid custom topic + dead-letter Blob privado | O topic entrega com identidade própria, somente na fila e no container de dead-letter. |
+| SQS + DLQ de processamento | Service Bus Standard, queue com `$DeadLetterQueue` | Sem duplicate detection nem sessions: a idempotência é exercitada pelo contrato. |
+| Lambda consumidora com batch parcial | Function Flex, trigger Service Bus, uma mensagem por invocação | Sem `partial batch failure`. O ack depende do retorno normal. |
+| DynamoDB TransactWriteItems | Cosmos DB NoSQL Serverless, transactional batch | Role customizada com `read`, `create` e `replace` no container, exatamente as operações usadas. |
+| CloudWatch e X-Ray | Application Insights workspace-based e Log Analytics | Autenticação Entra, sampling, limite diário e retenção de 30 dias. Logs sem payload. |
+| S3 state e plans | Backend `azurerm` e containers da Federation | Lease nativo, Entra/OIDC e key exclusiva, sem Shared Key, SAS ou state local. |
+
+## Limites de confiança e identidades de runtime
+
+| Identidade | Concessão | Escopo |
+| --- | --- | --- |
+| APIM (system-assigned) | Autorizada pelo Easy Auth da ingestão (`allowed_identities`) | Function de ingestão |
+| Ingestão (system-assigned) | `EventGrid Data Sender` | Topic do LAB |
+| Event Grid topic (system-assigned) | `Azure Service Bus Data Sender` e `Storage Blob Data Contributor` | Queue `shipments` e container de dead-letter |
+| Consumidora (system-assigned) | `Azure Service Bus Data Receiver` e roles Cosmos customizadas (metadata e escrita) | Queue `shipments`, conta (metadata) e container `shipments` |
+| Funções (system-assigned) | `Monitoring Metrics Publisher` | Application Insights do LAB |
+| Storage de cada Function (user-assigned) | `Storage Blob Data Owner` | Storage de runtime da própria Function |
+
+Event Grid, Service Bus, Cosmos DB, Log Analytics, Application Insights e contas Blob operam com local auth desabilitada. Os storages de runtime negam acesso fora da subnet do LAB, e o Cosmos DB aceita somente a subnet com service endpoint. O consumer não tem ingresso público. O resumo do plan na pipeline reprova roles fora dessa allowlist ou concessões fora do resource group do LAB.
+
+## Repositório, módulos e backend
+
+O root `terraform/environments/lab/` fixa Terraform 1.15.8, AzureRM 5.14.0, lockfile e backend parcial. Ele compõe três módulos locais:
+
+- `event-transport`: topic, namespace, queue, dead-letter e subscription;
+- `shipment-store`: conta, database, container e roles Cosmos;
+- `flex-app`: plan FC1, storage, identidade e Function, usado duas vezes.
+
+APIM, monitoramento e concessões entre módulos ficam no root. Antes de criar qualquer recurso, um `precondition` exige os hashes das evidências de plataforma e capacidade. `resource_provider_registrations = "none"` impede que a pipeline registre providers. O resource group `rg-ecel-azure001-lab` pertence à Federation e não ao state do LAB.
+
+O state fica na key `labs/azure-001/lab/terraform.tfstate` do container `tfstate-azure001`, com lease nativo, `use_azuread_auth` e OIDC. Os saved plans ficam no container `saved-plans-azure001`, com WORM desbloqueado de 1 dia. O storage da Federation fica em East US, e o workload, em East US 2.
+
+## FinOps e teardown
+
+Estimativa de engenharia retail para East US 2: cerca de USD 2,05 por 24 h, incluindo APIM Consumption, Flex Consumption, Event Grid, Service Bus Standard, Cosmos DB Serverless com storage, Log Analytics e storages de runtime. O preço-base do Service Bus Standard domina o custo em repouso. Preços do offer da assinatura e quota Flex são confirmados na evidência de capacidade antes do primeiro plan. O budget alerta, mas não interrompe despesas.
+
+Todos os recursos compatíveis recebem as tags `program`, `lab_id`, `managed_by`, `lifecycle`, `cost_center`, `data_classification=synthetic`. O lifecycle é sob demanda: o LAB fica provisionado até o owner disparar `cleanup.yml`, sem destruição automática. O cleanup:
+
+- revisa o destroy plan e verifica que ele contém somente deletes;
+- confirma state vazio e ausência de recursos no resource group do LAB;
+- registra resíduos fora do RG para reconciliação humana, como APIM Consumption em soft delete.
+
+Foundation, Federation, backend e demais LABs ficam fora do escopo.
+
+## Exercício, aceite e publicação
+
+1. O aceite mínimo da pipeline é somente leitura:
+   - no-op plan e inventário;
+   - Functions `Running`;
+   - acesso direto à ingestão negado com 401;
+   - consumer negado com 403;
+   - APIM sem token negado com 401.
+2. O exercício humano cobre:
+   - 202 via APIM;
+   - sequência 1–2–3, replay, conflito e ordem 3–2–1;
+   - entrega negada no Event Grid;
+   - DLQs e leitura da projeção;
+   - logs sem payload.
+3. O assessment registra esperado e observado, versão, duração, correlação, inventário e custo. Evidência insuficiente mantém o item pendente.
+
+O ciclo editorial segue o [programa ECEL](https://github.com/RnN90/ecel/blob/main/docs/PROGRAM.md). No site pessoal, a publicação usa o template editorial e um Markdown em `content/blog/azure/` para renanortega.com.br. O texto apresenta:
+
+- o problema logístico e o diagrama;
+- a equivalência com o AWS-001;
+- as alternativas e a escolha;
+- a evidência de duplicidade e recuperação;
+- os custos previstos e observados;
+- o teardown, as limitações e o link para este repositório.
+
+O passo a passo permanece no LAB. A publicação exige revisão de anonimização, build e aprovação editorial.

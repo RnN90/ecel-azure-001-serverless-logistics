@@ -1,0 +1,27 @@
+# Estado local, caches, pacotes e evidências de execução
+local/
+dist/
+validation/ci-evidence/
+.python_packages/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+
+# Terraform: providers locais, state e plans nunca são versionados
+.terraform/
+*.tfstate*
+*.tfplan
+tfplan
+*.tfvars
+*.tfvars.json
+*.backend.hcl
+backend.hcl
+
+# Credenciais e configuração local das Functions
+.env
+.env.*
+*.pem
+local.settings.json

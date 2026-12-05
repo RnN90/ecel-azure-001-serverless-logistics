@@ -1,0 +1,222 @@
+# Cleanup do ECEL-AZURE-001: Quality Gates → Destroy Plan (lab-plan) → aprovação humana → Destroy (lab-cleanup)
+# → Reconciliação (lab-plan). Somente workflow_dispatch na main e com confirmação textual.
+# - Mesmos controles do deploy.yml: id-token por job, saved plan único no container WORM, SHA-256 e manifest.
+# - Escopo: somente a key labs/azure-001/lab/terraform.tfstate e os recursos que ela gerencia. O resource group do
+#   LAB, a Federation, a Foundation, o backend administrativo e os demais LABs não pertencem a este state.
+# - Sem exclusão automática por TTL. Resíduo encontrado reprova o job e exige reconciliação humana.
+name: Cleanup
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Digite "destroy azure-001" para confirmar o teardown do LAB.
+        required: true
+        type: string
+# Jobs autenticados em runners GitHub-hosted efêmeros. A fronteira de
+# credencial é o environment restrito à main, com subject OIDC imutável e aprovação humana.
+permissions:
+  contents: read
+concurrency:
+  group: ecel-azure-001-lab-state
+  cancel-in-progress: false
+env:
+  CHECKPOINT_DISABLE: "1"
+  TF_IN_AUTOMATION: "1"
+  TF_INPUT: "0"
+  LAB_DIR: terraform/environments/lab
+  LAB_GROUP: rg-ecel-azure001-lab
+  BUNDLE_CONTAINER: saved-plans-azure001
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+jobs:
+  quality:
+    if: ${{ github.ref == 'refs/heads/main' && inputs.confirm == 'destroy azure-001' }}
+    uses: ./.github/workflows/quality-gates.yml
+
+  destroy-plan:
+    needs: quality
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    environment: lab-plan
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      bundle_key: ${{ steps.bundle.outputs.key }}
+      bundle_sha256: ${{ steps.bundle.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/lab-session
+        with:
+          role: plan
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          principal-id: ${{ secrets.AZURE_PRINCIPAL_ID }}
+          state-account: ${{ secrets.TF_STATE_ACCOUNT }}
+      - name: Isolamento da ci-plan (probes não destrutivos)
+        env:
+          FOUNDATION_STATE_ACCOUNT: ${{ secrets.FOUNDATION_STATE_ACCOUNT }}
+          DEPLOY_CLIENT_ID: ${{ secrets.DEPLOY_CLIENT_ID }}
+          LAB_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        run: scripts/isolation_probe.sh plan
+      - name: Inventário dos recursos gerenciados
+        run: |
+          terraform -chdir="$LAB_DIR" show -json | python3 -B scripts/pipeline.py inventory > "$ECEL_WORK/inventory.json"
+          { echo '### Inventário antes do destroy'; echo '```json'; cat "$ECEL_WORK/inventory.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))["managed_resources"] else 3)' "$ECEL_WORK/inventory.json" \
+            || { echo "state do LAB vazio: nada a destruir; execute somente a reconciliação" >&2; exit 3; }
+      - name: Destroy plan do LAB
+        env:
+          LAB_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          LAB_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          WORKLOAD_SUBNET_ID: ${{ secrets.WORKLOAD_SUBNET_ID }}
+          LAB_OWNER_EMAIL: ${{ secrets.LAB_OWNER_EMAIL }}
+          BACKEND_CLIENT_ID: ${{ secrets.BACKEND_CLIENT_ID }}
+          INGRESS_CLIENT_ID: ${{ secrets.INGRESS_CLIENT_ID }}
+          PLATFORM_ACCEPTANCE_SHA256: ${{ secrets.PLATFORM_ACCEPTANCE_SHA256 }}
+          CAPACITY_ACCEPTANCE_SHA256: ${{ secrets.CAPACITY_ACCEPTANCE_SHA256 }}
+        run: |
+          bundle="$ECEL_WORK/bundle"; mkdir -m 700 "$bundle"
+          python3 -B scripts/pipeline.py tfvars --out "$ECEL_WORK/lab.tfvars.json"
+          terraform -chdir="$LAB_DIR" plan -destroy -lock=true -var-file="$ECEL_WORK/lab.tfvars.json" -out="$bundle/tfplan" \
+            > "$ECEL_WORK/plan.log" 2>&1 || { if grep -q '╷' "$ECEL_WORK/plan.log"; then sed -n '/╷/,$p' "$ECEL_WORK/plan.log"; else tail -n 30 "$ECEL_WORK/plan.log"; fi; exit 1; }
+          terraform -chdir="$LAB_DIR" show -json "$bundle/tfplan" \
+            | python3 -B scripts/pipeline.py summarize --kind destroy > "$bundle/summary.md"
+          tee -a "$GITHUB_STEP_SUMMARY" < "$bundle/summary.md"
+      - name: Bundle protegido (container WORM privado, sem sobrescrita)
+        id: bundle
+        env:
+          TF_STATE_ACCOUNT: ${{ secrets.TF_STATE_ACCOUNT }}
+        run: |
+          bundle="$ECEL_WORK/bundle"
+          python3 -B scripts/pipeline.py manifest --kind destroy --plan "$bundle/tfplan" --packages "$bundle" \
+            --summary "$bundle/summary.md" > "$bundle/manifest.json"
+          tar -C "$bundle" -cf "$ECEL_WORK/bundle.tar" tfplan manifest.json summary.md
+          sha=$(sha256sum "$ECEL_WORK/bundle.tar" | cut -d' ' -f1)
+          key="azure-001/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/destroy.tar"
+          az storage blob upload --auth-mode login --account-name "$TF_STATE_ACCOUNT" --container-name "$BUNDLE_CONTAINER" \
+            --name "$key" --file "$ECEL_WORK/bundle.tar" --overwrite false --metadata "bundle_sha256=$sha" \
+            --only-show-errors --output none
+          rm -rf "$bundle" "$ECEL_WORK/bundle.tar" "$ECEL_WORK/lab.tfvars.json"
+          { echo "key=$key"; echo "sha256=$sha"; } >> "$GITHUB_OUTPUT"
+          echo "Bundle: $key SHA-256 $sha"
+          { echo; echo "Bundle: \`$key\` · SHA-256 \`$sha\`"; echo "Aprovar **lab-cleanup** somente se este resumo foi revisado."; } >> "$GITHUB_STEP_SUMMARY"
+
+  destroy:
+    needs: destroy-plan
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    environment: lab-cleanup
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/lab-session
+        with:
+          role: deploy
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          principal-id: ${{ secrets.AZURE_PRINCIPAL_ID }}
+          state-account: ${{ secrets.TF_STATE_ACCOUNT }}
+      - name: Isolamento da ci-deploy (probes não destrutivos)
+        env:
+          FOUNDATION_STATE_ACCOUNT: ${{ secrets.FOUNDATION_STATE_ACCOUNT }}
+        run: scripts/isolation_probe.sh deploy
+      - name: Destroy plan aprovado e íntegro
+        env:
+          TF_STATE_ACCOUNT: ${{ secrets.TF_STATE_ACCOUNT }}
+          BUNDLE_KEY: ${{ needs.destroy-plan.outputs.bundle_key }}
+          BUNDLE_SHA256: ${{ needs.destroy-plan.outputs.bundle_sha256 }}
+        run: |
+          case "$BUNDLE_KEY" in "azure-001/${GITHUB_RUN_ID}/"*/destroy.tar) ;; *) echo "bundle de outra execução" >&2; exit 3 ;; esac
+          az storage blob download --auth-mode login --account-name "$TF_STATE_ACCOUNT" --container-name "$BUNDLE_CONTAINER" \
+            --name "$BUNDLE_KEY" --file "$ECEL_WORK/bundle.tar" --validate-content --only-show-errors --output none
+          echo "$BUNDLE_SHA256  $ECEL_WORK/bundle.tar" | sha256sum -c --quiet
+          bundle="$ECEL_WORK/bundle"; mkdir -m 700 "$bundle"
+          tar -C "$bundle" --no-same-owner --no-same-permissions -xf "$ECEL_WORK/bundle.tar" tfplan manifest.json summary.md
+          python3 -B scripts/pipeline.py verify --kind destroy --manifest "$bundle/manifest.json" \
+            --plan "$bundle/tfplan" --packages "$bundle" --summary "$bundle/summary.md"
+          # O resumo aprovado precisa corresponder ao plan que será aplicado (regenerado aqui, comparado byte a byte).
+          terraform -chdir="$LAB_DIR" show -json "$bundle/tfplan" | python3 -B scripts/pipeline.py summarize --kind destroy \
+            | cmp -s - "$bundle/summary.md" || { echo "resumo aprovado diverge do plan a aplicar" >&2; exit 3; }
+      - name: Aplicar o destroy plan
+        run: |
+          terraform -chdir="$LAB_DIR" apply -lock=true "$ECEL_WORK/bundle/tfplan" \
+            > "$ECEL_WORK/destroy.log" 2>&1 || { if grep -q '╷' "$ECEL_WORK/destroy.log"; then sed -n '/╷/,$p' "$ECEL_WORK/destroy.log"; else tail -n 30 "$ECEL_WORK/destroy.log"; fi; echo "destroy incompleto: sem retry; novo destroy plan e nova revisão" >&2; exit 1; }
+          grep -E '^(Apply|Destroy) complete!' "$ECEL_WORK/destroy.log" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Alertas gerados pelo Application Insights (fora do state)
+        run: |
+          # Regra Failure Anomalies e action group criados pelo Azure, não pelo Terraform (disable_generated_rule
+          # = false). IDs derivados do Application Insights deste destroy plan; outro recurso no RG, escopo,
+          # referência ou receivers divergentes recusam sem excluir nada. Regra antes do action group.
+          terraform -chdir="$LAB_DIR" show -json "$ECEL_WORK/bundle/tfplan" > "$ECEL_WORK/destroy.json"
+          az resource list --resource-group "$LAB_GROUP" --query '[].id' --output json --only-show-errors > "$ECEL_WORK/rg.json"
+          python3 - "$ECEL_WORK" <<'PY'
+          import json, subprocess, sys
+          from pathlib import Path
+          work = Path(sys.argv[1])
+          ids = {item.lower(): item for item in json.loads((work / "rg.json").read_text())}
+          for name, kind in (("rule", "smartdetectoralertrules"), ("group", "actiongroups")):
+              found = [item for key, item in ids.items() if f"/{kind}/" in key]
+              body = subprocess.run(["az", "resource", "show", "--ids", found[0], "--output", "json", "--only-show-errors"],
+                                    check=True, capture_output=True, text=True).stdout if len(found) == 1 else ""
+              (work / f"{name}.json").write_text(body)
+          PY
+          python3 -B scripts/pipeline.py generated-alerts --plan "$ECEL_WORK/destroy.json" --resources "$ECEL_WORK/rg.json" \
+            --rule "$ECEL_WORK/rule.json" --group "$ECEL_WORK/group.json" > "$ECEL_WORK/targets.txt"
+          while IFS= read -r target; do
+            # NotFound é idempotente: falha só se o recurso continuar existindo.
+            az resource delete --ids "$target" --only-show-errors --output none \
+              || [[ $(az resource list --resource-group "$LAB_GROUP" --query "length([?id=='$target'])" --output tsv --only-show-errors) == 0 ]]
+            echo "removido: ${target##*/providers/}" | tee -a "$GITHUB_STEP_SUMMARY"
+          done < "$ECEL_WORK/targets.txt"
+          left=$(az resource list --resource-group "$LAB_GROUP" --query 'length(@)' --output tsv --only-show-errors)
+          rm -f "$ECEL_WORK"/{destroy,rg,rule,group}.json "$ECEL_WORK/targets.txt"
+          [[ "$left" == 0 ]] || { echo "RG do LAB com $left recurso(s) após o destroy" >&2; exit 3; }
+      - name: Encerrar uso do bundle
+        if: ${{ always() }}
+        run: |
+          # A CI não tem delete no container WORM: o bundle expira pela retenção da Federation e só é aceito nesta execução.
+          rm -rf "$ECEL_WORK/bundle" "$ECEL_WORK/bundle.tar"
+
+  reconcile:
+    needs: destroy
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    environment: lab-plan
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/lab-session
+        with:
+          role: plan
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          principal-id: ${{ secrets.AZURE_PRINCIPAL_ID }}
+          state-account: ${{ secrets.TF_STATE_ACCOUNT }}
+      - name: State vazio e ausência de resíduos
+        run: |
+          terraform -chdir="$LAB_DIR" show -json | python3 -B scripts/pipeline.py inventory > "$ECEL_WORK/inventory.json"
+          python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))["managed_resources"] == 0 else 3)' "$ECEL_WORK/inventory.json" \
+            || { cat "$ECEL_WORK/inventory.json"; echo "state do LAB ainda gerencia recursos" >&2; exit 3; }
+          {
+            echo "### Reconciliação"
+            az resource list --resource-group "$LAB_GROUP" --query '[].{type:type, name:name}' --output json --only-show-errors \
+              | python3 -B scripts/pipeline.py residuals | tee "$ECEL_WORK/residuals.json"
+            echo "Preservados por design: resource group do LAB, Foundation, Federation, state e bundles (retenção WORM)."
+            echo "APIM Consumption excluído pode permanecer em soft delete fora do resource group até expirar. Cada ciclo usa um nome novo."
+            echo "O state do LAB permanece com serial novo e zero recursos; um novo deploy reutiliza a mesma key."
+          } >> "$GITHUB_STEP_SUMMARY"

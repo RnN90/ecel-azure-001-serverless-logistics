@@ -1,0 +1,5 @@
+{
+  "scripts/repository_checks.py": "48f3229d1bffcf344a4b6b8477d5be8b02cf1c85302b08da9c4e6d13af809d5f",
+  "governance/quality-requirements.lock": "3b782f94344d44d0a4eb8f3e01779416740ab9aa50848d04c4542165efabbfd1",
+  ".terraform-version": "0601a73745f88b6e8d4dd4aef07de654aa4f16e2170bfd5dbf32245aeff33d1e"
+}

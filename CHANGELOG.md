@@ -1,0 +1,74 @@
+# Changelog
+
+## Unreleased
+
+### No-op do LAB sem drift de siteConfig
+
+- O GET de `Microsoft.Web/sites` devolve `siteConfig` com campos `null`, e o AzAPI 2.14.0 não ignora nulos. Resultado: update permanente nos dois sites e na API do APIM, e o no-op do acceptance recusava (deploy 47399165459).
+- Exceção única: `ignore_changes = [body.properties.siteConfig]` no módulo flex-app. O `access-check` continua conferindo a configuração efetiva a cada deploy.
+- Fixture com o contrato real do GET e teste de higiene que só aceita essa exceção.
+
+### Golden Path definitivo em runners GitHub-hosted (ADR-003)
+
+- Os 8 jobs autenticados (`deploy.yml`, `cleanup.yml` e `platform-acceptance.yml`) saem do runner JIT LXD para `ubuntu-26.04`. Saem também o IP de egress (`RUNNER_EGRESS_IP`) e a regra de SCM da consumer, que passa a ter `publicNetworkAccess = Disabled`, como na Hosted Proof.
+- Publicação por `scripts/onedeploy.py`, a rota homologada na Hosted Proof (runs 47374707434 e 47378422491):
+  - pacotes no container WORM, ao lado do bundle, e leitura OAuth comparada ao pacote aprovado;
+  - User Delegation SAS de leitura do blob exato, válido por 10 min;
+  - sondas 206/403/409 e `PUT extensions/onedeploy`, com o monitor assíncrono do ARM acompanhado até o estado final;
+  - indexação de `ingest` e `consume`.
+- Permissão no data plane: `AuthorizationPermissionMismatch` (propagação RBAC) é repetido com backoff limitado de 340 s; as demais recusas falham na hora. Sem grant nem revoke por execução.
+- Fixtures em `tests/fixtures/azure-responses/` com respostas reais do Azure: 409 sem cabeçalho e com corpo XML, e o texto fixo do CLI para o 403.
+- Sonda de isolamento: a negação de rede do firewall da Foundation, que não muda, é aceita só na sonda da Foundation.
+
+### Correções da revisão independente (04/12/2026)
+
+- `access-check`: confere, sem imprimir, `AzureWebJobsStorage` ausente, `__credential` = `managedidentity` e `__clientId`/`__accountName` iguais ao novo output `host_storage`.
+- `generated-alerts`: correspondência exata de `groupIds` e dos receivers do action group; novos casos negativos (lista vazia, receivers vazios, receiver ausente, referência divergente).
+- ADR-003: limitação de referências externas ao action group, regra de exclusividade e endpoint do APIM só pelo output `shipment_api`.
+
+### Workload Stabilization (ADR-003)
+
+- Sites Flex em AzAPI 2.14.0 (`Microsoft.Web/sites@2024-11-01`): host storage só por identidade gerenciada, sem a `AzureWebJobsStorage` com chave gerada pelo AzureRM 5.14.0. Easy Auth e basic auth SCM/FTP em `azapi_update_resource`; lockfile com hashes verificados contra o SHA256SUMS assinado.
+- Testes compensatórios: `consumer_access.tftest.hcl` (baseline, host storage, Easy Auth, recusas) e `access-check` com HTTPS, TLS, FTP, depuração remota e nomes das settings de host storage.
+- APIM com nome por ciclo (`terraform_data.cycle`): ciclos consecutivos sem esperar o purge do soft delete.
+- `cleanup.yml`: remoção restrita e fail-closed da regra Failure Anomalies e do action group gerados pelo Application Insights, depois do destroy.
+
+### Python Function Binding
+
+- `ingest` recebe `req`, o `arg_name` padrão do `@app.route` no azure-functions 2.4.0. Com `request`, o host recusava a função (`FunctionLoadError … {'request'}`, deploy 47227937507) e o worker reiniciava em loop.
+- O smoke do `make release-package` passa a indexar as duas Functions com o SDK vendorizado no pacote (`scripts/package.py indexed`): parâmetros e bindings precisam coincidir, exceto `$return`, como no worker. Regressão em `tests/test_package.py`.
+
+### On-Demand Infrastructure Lifecycle Management
+
+- Remove a Approved Execution Window: input `starts_at`, subcomando `window`, TTL de 24 h, `workload_start_utc`, tag `expires_at` e output `exercise_expires_utc`. O manifest do saved plan passa ao schema 2, sem `starts_at`; validade de 4 h do plan, vínculos de integridade e aprovação humana preservados.
+- Remove o job e o subcomando `recovery-untaint` e a exceção temporária de substituição do `deadletter_delivery`, ambos já usados e expirados (ADR-003). O plan de deploy volta a recusar qualquer exclusão ou substituição.
+
+### Integração de deployment (Deployment Integration Readiness)
+
+- ADR-003: subjects OIDC imutáveis, RBAC de provisionamento em três roles com condição ABAC, runner híbrido, rota OneDeploy candidata via ARM, contrato do preflight Flex, TFLint/Trivy BLOCKED com proposta e limitação do actionlint. `CLOUD_DEPLOYMENT_READY` permanece PENDING.
+- `preflight-cloud` valida o formato do Azure CLI 2.88.0 (`name`, `version`, `sku.skuCode = FC1`, `endOfLifeDate`) com fixture sintética e recusa formato desconhecido.
+- `tests/test_workflows.py` limita o override do actionlint ao rótulo `ubuntu-26.04`.
+
+### Correções
+
+- Pacote release independente do host: o RECORD vendorizado deixa de listar os scripts `bin/`, que não são enviados e carregam a shebang do interpretador local. O CI e o linux-lab03 passam a gerar o mesmo SHA-256.
+
+### Golden Path de CI/CD (Pipeline-Driven Infrastructure Deployment)
+
+- ADR-002: plan, apply e destroy oficiais somente no GitHub Actions, com Workload Identity Federation, Quality Gates, state remoto exclusivo e aprovação humana.
+- `ci.yml`, `deploy.yml`, `cleanup.yml` e `quality-gates.yml` (reusable, referência local no mesmo commit), mais a composite action `lab-session` (Terraform verificado, OIDC Entra, Identity Guard e backend).
+- `scripts/pipeline.py`: Identity Guard por claims do token, preflight, gate OneDeploy, tfvars, manifest e verificação do saved plan, resumo sanitizado com allowlist RBAC, inventário e resíduos; testes em `tests/test_pipeline.py`.
+- `scripts/isolation_probe.sh`: negativas de leitura da Foundation e da plataforma e troca de token entre environments.
+- Quality Gates: `repository_checks.py` (cópia verificada do ecel-template), actionlint fixado por SHA-256, mypy estrito, reprodutibilidade dos ZIPs e `make release` no CI.
+- Documentação alinhada ao AWS-001: arquitetura, ADRs, segurança, contribuição e templates.
+
+### Release local
+
+- Locks transitivos com hashes e somente wheels por Function; pip-audit sem achados.
+- Pacotes Flex implantáveis com dependências em `.python_packages`, reproduzíveis e com smoke de import.
+
+### Implementação local do AZURE-001
+
+- Contrato v1, fixtures e casos de contrato idênticos ao AWS-001 `d7764d4`.
+- Núcleo Python, adaptadores Event Grid, Service Bus e Cosmos DB e testes.
+- Root Terraform em East US 2 com módulos `event-transport`, `shipment-store` e `flex-app`.

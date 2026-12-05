@@ -1,0 +1,11 @@
+{
+  "appSettings": null,
+  "minTlsVersion": null,
+  "scmMinTlsVersion": null,
+  "ftpsState": null,
+  "remoteDebuggingEnabled": null,
+  "scmIpSecurityRestrictionsUseMain": null,
+  "ipSecurityRestrictionsDefaultAction": null,
+  "scmIpSecurityRestrictionsDefaultAction": null,
+  "scmIpSecurityRestrictions": null
+}

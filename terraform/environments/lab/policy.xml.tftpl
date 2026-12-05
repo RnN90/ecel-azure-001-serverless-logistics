@@ -1,0 +1,13 @@
+<policies>
+  <inbound>
+    <base />
+    <validate-azure-ad-token tenant-id="${tenant_id}" failed-validation-httpcode="401">
+      <audiences><audience>${ingress_audience}</audience></audiences>
+      <required-claims><claim name="roles" match="any"><value>Shipment.Submit</value></claim></required-claims>
+    </validate-azure-ad-token>
+    <authentication-managed-identity resource="${backend_audience}" ignore-error="false" />
+  </inbound>
+  <backend><base /></backend>
+  <outbound><base /></outbound>
+  <on-error><base /></on-error>
+</policies>

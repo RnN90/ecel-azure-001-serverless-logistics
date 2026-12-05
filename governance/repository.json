@@ -1,0 +1,6 @@
+{
+  "owner": "RnN90",
+  "name": "ecel-azure-001-serverless-logistics",
+  "role": "lab",
+  "reference_lab": "ecel-aws-001-serverless-logistics"
+}

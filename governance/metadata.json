@@ -1,0 +1,8 @@
+{
+  "program": "ECEL",
+  "environment": "lab",
+  "data_classification": "synthetic",
+  "cost_center": "ecel",
+  "lab_id": "azure-001",
+  "region": "eastus2"
+}

@@ -1,0 +1,364 @@
+# Deployment do ECEL-AZURE-001: Quality Gates → Plan (lab-plan) → aprovação humana → Apply e pacotes (lab-deploy)
+# → Acceptance (lab-plan).
+# - Somente workflow_dispatch na main; nenhum deployment automático por push.
+# - id-token: write somente nos jobs autenticados; Quality Gates sem credenciais em job separado.
+# - O apply aplica exclusivamente o saved plan desta execução (bundle privado no container WORM da Federation,
+#   SHA-256 vinculado a repositório, commit, workflow, run, toolchain, lockfile, locks Python, backend e pacotes).
+# - Logs públicos recebem somente metadados do plan, com valores omitidos e escopos RBAC mascarados.
+# - Concurrency compartilhada com o cleanup.yml; um apply em andamento nunca é cancelado.
+# - Fail-closed: sem evidências de plataforma/capacidade ou sem alcance ao storage da Federation, o workflow para
+#   antes de qualquer criação. A rota de publicação só existe depois do apply de infraestrutura: a publicação
+#   regular exige ONEDEPLOY_ROUTE_ACCEPTANCE_SHA256; sem ela, só o bootstrap controlado (input explícito) publica,
+#   e produz a evidência da rota (ADR-003, AZ-CD-04).
+name: Deploy
+on:
+  workflow_dispatch:
+    inputs:
+      onedeploy_bootstrap:
+        description: Bootstrap controlado da rota de publicação (AZ-CD-04). Só aceito sem evidência de rota registrada.
+        required: false
+        type: boolean
+        default: false
+      diagnose:
+        description: Diagnosticar o LAB existente com ci-plan (Terraform plan e sondas de aceite).
+        required: false
+        type: boolean
+        default: false
+# Todos os jobs rodam em runners GitHub-hosted efêmeros. A fronteira de
+# credencial é o environment restrito à main, com subject OIDC imutável e aprovação humana. Não há runner
+# próprio, IP de egress fixo nem publicação pela rede do SCM.
+permissions:
+  contents: read
+concurrency:
+  group: ecel-azure-001-lab-state
+  cancel-in-progress: false
+env:
+  CHECKPOINT_DISABLE: "1"
+  TF_IN_AUTOMATION: "1"
+  TF_INPUT: "0"
+  LAB_DIR: terraform/environments/lab
+  LAB_GROUP: rg-ecel-azure001-lab
+  BUNDLE_CONTAINER: saved-plans-azure001
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+jobs:
+  quality:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    uses: ./.github/workflows/quality-gates.yml
+
+  plan:
+    needs: quality
+    if: ${{ !inputs.diagnose }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    environment: lab-plan
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      bundle_key: ${{ steps.bundle.outputs.key }}
+      bundle_sha256: ${{ steps.bundle.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Preflight de plataforma, capacidade e rota OneDeploy
+        env:
+          LAB_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          WORKLOAD_SUBNET_ID: ${{ secrets.WORKLOAD_SUBNET_ID }}
+          PLATFORM_ACCEPTANCE_SHA256: ${{ secrets.PLATFORM_ACCEPTANCE_SHA256 }}
+          CAPACITY_ACCEPTANCE_SHA256: ${{ secrets.CAPACITY_ACCEPTANCE_SHA256 }}
+          ONEDEPLOY_ROUTE_ACCEPTANCE_SHA256: ${{ vars.ONEDEPLOY_ROUTE_ACCEPTANCE_SHA256 }}
+        run: python3 -B scripts/pipeline.py preflight-inputs --kind apply | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Pacotes de release (wheels verificadas por hash)
+        run: |
+          toolchain="$RUNNER_TEMP/ecel-quality"
+          python3 -B scripts/bootstrap_ci.py "$toolchain"
+          env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" LANG=C.UTF-8 \
+            make release-package PYTHON="$toolchain/bin/python3.13" UV="$toolchain/bin/uv"
+      - uses: ./.github/actions/lab-session
+        with:
+          role: plan
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          principal-id: ${{ secrets.AZURE_PRINCIPAL_ID }}
+          state-account: ${{ secrets.TF_STATE_ACCOUNT }}
+      - name: Isolamento da ci-plan (probes não destrutivos)
+        env:
+          FOUNDATION_STATE_ACCOUNT: ${{ secrets.FOUNDATION_STATE_ACCOUNT }}
+          DEPLOY_CLIENT_ID: ${{ secrets.DEPLOY_CLIENT_ID }}
+          LAB_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        run: scripts/isolation_probe.sh plan
+      - name: Preflight de região e plataforma (somente leitura)
+        run: |
+          az provider list --query '[].{namespace:namespace, state:registrationState}' --output json --only-show-errors \
+            > "$ECEL_WORK/providers.json"
+          az group show --name "$LAB_GROUP" --query '{name:name, location:location}' --output json --only-show-errors \
+            > "$ECEL_WORK/group.json"
+          az functionapp list-flexconsumption-runtimes --location eastus2 --runtime python --output json --only-show-errors \
+            > "$ECEL_WORK/runtimes.json"
+          python3 -B scripts/pipeline.py preflight-cloud --providers "$ECEL_WORK/providers.json" \
+            --group "$ECEL_WORK/group.json" --runtimes "$ECEL_WORK/runtimes.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Plan do LAB
+        env:
+          LAB_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          LAB_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          WORKLOAD_SUBNET_ID: ${{ secrets.WORKLOAD_SUBNET_ID }}
+          LAB_OWNER_EMAIL: ${{ secrets.LAB_OWNER_EMAIL }}
+          BACKEND_CLIENT_ID: ${{ secrets.BACKEND_CLIENT_ID }}
+          INGRESS_CLIENT_ID: ${{ secrets.INGRESS_CLIENT_ID }}
+          PLATFORM_ACCEPTANCE_SHA256: ${{ secrets.PLATFORM_ACCEPTANCE_SHA256 }}
+          CAPACITY_ACCEPTANCE_SHA256: ${{ secrets.CAPACITY_ACCEPTANCE_SHA256 }}
+        run: |
+          bundle="$ECEL_WORK/bundle"; mkdir -m 700 "$bundle"
+          cp dist/ingestion-release.zip dist/consumer-release.zip "$bundle/"
+          python3 -B scripts/pipeline.py tfvars --out "$ECEL_WORK/lab.tfvars.json"
+          terraform -chdir="$LAB_DIR" plan -lock=true -var-file="$ECEL_WORK/lab.tfvars.json" -out="$bundle/tfplan" \
+            > "$ECEL_WORK/plan.log" 2>&1 || { if grep -q '╷' "$ECEL_WORK/plan.log"; then sed -n '/╷/,$p' "$ECEL_WORK/plan.log"; else tail -n 30 "$ECEL_WORK/plan.log"; fi; exit 1; }
+          terraform -chdir="$LAB_DIR" show -json "$bundle/tfplan" \
+            | python3 -B scripts/pipeline.py summarize --kind apply > "$bundle/summary.md"
+          tee -a "$GITHUB_STEP_SUMMARY" < "$bundle/summary.md"
+      - name: Bundle protegido (container WORM privado, sem sobrescrita)
+        id: bundle
+        env:
+          TF_STATE_ACCOUNT: ${{ secrets.TF_STATE_ACCOUNT }}
+        run: |
+          bundle="$ECEL_WORK/bundle"
+          python3 -B scripts/pipeline.py manifest --kind apply --plan "$bundle/tfplan" --packages "$bundle" \
+            --summary "$bundle/summary.md" > "$bundle/manifest.json"
+          tar -C "$bundle" -cf "$ECEL_WORK/bundle.tar" tfplan ingestion-release.zip consumer-release.zip manifest.json summary.md
+          sha=$(sha256sum "$ECEL_WORK/bundle.tar" | cut -d' ' -f1)
+          key="azure-001/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/apply.tar"
+          # Origem do OneDeploy: os pacotes do bundle, no mesmo container WORM (imutáveis, sem sobrescrita).
+          # O apply só publica se o blob for idêntico ao pacote do bundle aprovado.
+          for app in ingestion consumer; do
+            az storage blob upload --auth-mode login --account-name "$TF_STATE_ACCOUNT" --container-name "$BUNDLE_CONTAINER" \
+              --name "azure-001/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/$app-release.zip" --file "$bundle/$app-release.zip" \
+              --overwrite false --only-show-errors --output none
+          done
+          az storage blob upload --auth-mode login --account-name "$TF_STATE_ACCOUNT" --container-name "$BUNDLE_CONTAINER" \
+            --name "$key" --file "$ECEL_WORK/bundle.tar" --overwrite false --metadata "bundle_sha256=$sha" \
+            --only-show-errors --output none
+          rm -rf "$bundle" "$ECEL_WORK/bundle.tar" "$ECEL_WORK/lab.tfvars.json"
+          { echo "key=$key"; echo "sha256=$sha"; } >> "$GITHUB_OUTPUT"
+          echo "Bundle: $key SHA-256 $sha"
+          { echo; echo "Bundle: \`$key\` · SHA-256 \`$sha\`"; echo "Aprovar **lab-deploy** somente se este resumo foi revisado."; } >> "$GITHUB_STEP_SUMMARY"
+
+  apply:
+    needs: plan
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    environment: lab-deploy
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/lab-session
+        with:
+          role: deploy
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          principal-id: ${{ secrets.AZURE_PRINCIPAL_ID }}
+          state-account: ${{ secrets.TF_STATE_ACCOUNT }}
+      - name: Isolamento da ci-deploy (probes não destrutivos)
+        env:
+          FOUNDATION_STATE_ACCOUNT: ${{ secrets.FOUNDATION_STATE_ACCOUNT }}
+        run: scripts/isolation_probe.sh deploy
+      - name: Bundle aprovado e íntegro
+        env:
+          TF_STATE_ACCOUNT: ${{ secrets.TF_STATE_ACCOUNT }}
+          BUNDLE_KEY: ${{ needs.plan.outputs.bundle_key }}
+          BUNDLE_SHA256: ${{ needs.plan.outputs.bundle_sha256 }}
+        run: |
+          case "$BUNDLE_KEY" in "azure-001/${GITHUB_RUN_ID}/"*/apply.tar) ;; *) echo "bundle de outra execução" >&2; exit 3 ;; esac
+          az storage blob download --auth-mode login --account-name "$TF_STATE_ACCOUNT" --container-name "$BUNDLE_CONTAINER" \
+            --name "$BUNDLE_KEY" --file "$ECEL_WORK/bundle.tar" --validate-content --only-show-errors --output none
+          echo "$BUNDLE_SHA256  $ECEL_WORK/bundle.tar" | sha256sum -c --quiet
+          bundle="$ECEL_WORK/bundle"; mkdir -m 700 "$bundle"
+          tar -C "$bundle" --no-same-owner --no-same-permissions -xf "$ECEL_WORK/bundle.tar" \
+            tfplan ingestion-release.zip consumer-release.zip manifest.json summary.md
+          python3 -B scripts/pipeline.py verify --kind apply --manifest "$bundle/manifest.json" \
+            --plan "$bundle/tfplan" --packages "$bundle" --summary "$bundle/summary.md"
+          # O resumo aprovado precisa corresponder ao plan que será aplicado (regenerado aqui, comparado byte a byte).
+          terraform -chdir="$LAB_DIR" show -json "$bundle/tfplan" | python3 -B scripts/pipeline.py summarize --kind apply \
+            | cmp -s - "$bundle/summary.md" || { echo "resumo aprovado diverge do plan a aplicar" >&2; exit 3; }
+      - name: Aplicar o saved plan
+        run: |
+          terraform -chdir="$LAB_DIR" apply -lock=true "$ECEL_WORK/bundle/tfplan" \
+            > "$ECEL_WORK/apply.log" 2>&1 || { if grep -q '╷' "$ECEL_WORK/apply.log"; then sed -n '/╷/,$p' "$ECEL_WORK/apply.log"; else tail -n 30 "$ECEL_WORK/apply.log"; fi; echo "apply incompleto: sem retry; novo plan e nova revisão" >&2; exit 1; }
+          grep -E '^Apply complete!' "$ECEL_WORK/apply.log" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Pacotes release via OneDeploy ARM (User Delegation SAS, sem remote build)
+        env:
+          ONEDEPLOY_ROUTE_ACCEPTANCE_SHA256: ${{ vars.ONEDEPLOY_ROUTE_ACCEPTANCE_SHA256 }}
+          BOOTSTRAP: ${{ inputs.onedeploy_bootstrap }}
+          TF_STATE_ACCOUNT: ${{ secrets.TF_STATE_ACCOUNT }}
+          CI_PRINCIPAL_ID: ${{ secrets.AZURE_PRINCIPAL_ID }}
+          LAB_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        run: |
+          # Gate depois do apply: publicação regular exige a rota homologada; o bootstrap só sem evidência registrada.
+          gate=(onedeploy-gate); [[ "$BOOTSTRAP" == true ]] && gate+=(--bootstrap)
+          python3 -B scripts/pipeline.py "${gate[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          terraform -chdir="$LAB_DIR" output -json function_names > "$ECEL_WORK/functions.json"
+          terraform -chdir="$LAB_DIR" output -json host_storage > "$ECEL_WORK/host-storage.json"
+          evidence="$ECEL_WORK/onedeploy-route.jsonl"; : > "$evidence"
+          for app in ingestion consumer; do
+            name=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$ECEL_WORK/functions.json" "$app")
+            site=$(az functionapp show --resource-group "$LAB_GROUP" --name "$name" --query id --output tsv --only-show-errors)
+            az resource show --ids "$site" --query '{publicNetworkAccess:properties.publicNetworkAccess,httpsOnly:properties.httpsOnly}' --output json --only-show-errors > "$ECEL_WORK/site.json"
+            az resource show --ids "$site/config/web" --query properties --output json --only-show-errors > "$ECEL_WORK/web.json"
+            # Nomes das app settings e só os três valores não secretos do host storage, para arquivo (nunca impressos).
+            az functionapp config appsettings list --resource-group "$LAB_GROUP" --name "$name" --output json --only-show-errors \
+              --query "{names: [].name, credential: [?name=='AzureWebJobsStorage__credential'].value | [0], clientId: [?name=='AzureWebJobsStorage__clientId'].value | [0], accountName: [?name=='AzureWebJobsStorage__accountName'].value | [0]}" \
+              > "$ECEL_WORK/settings.json"
+            python3 -B scripts/pipeline.py access-check --app "$app" --site "$ECEL_WORK/site.json" --web "$ECEL_WORK/web.json" \
+              --settings "$ECEL_WORK/settings.json" --expected "$ECEL_WORK/host-storage.json" | tee -a "$GITHUB_STEP_SUMMARY"
+            rm -f "$ECEL_WORK/settings.json"
+            scm=$(az resource show --ids "$site/basicPublishingCredentialsPolicies/scm" --query properties.allow --output tsv --only-show-errors)
+            ftp=$(az resource show --ids "$site/basicPublishingCredentialsPolicies/ftp" --query properties.allow --output tsv --only-show-errors)
+            [[ "$scm" == false && "$ftp" == false ]] || { echo "$app: autenticação básica habilitada" >&2; exit 3; }
+            case "$app" in ingestion) functions=ingest ;; consumer) functions=consume ;; esac
+            # OneDeploy via ARM: User Delegation SAS do blob exato, espera limitada da
+            # permissão no data plane, sondas de escopo, operação assíncrona até o estado final e indexação.
+            python3 -B scripts/onedeploy.py publish --app "$app" --site-id "$site" \
+              --account "$TF_STATE_ACCOUNT" --container "$BUNDLE_CONTAINER" \
+              --blob "azure-001/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/$app-release.zip" \
+              --package "$ECEL_WORK/bundle/$app-release.zip" --principal "$CI_PRINCIPAL_ID" --tenant "$LAB_TENANT_ID" \
+              --functions "$functions" >> "$evidence"
+          done
+          { echo '### Rota de publicação'; echo '```json'; cat "$evidence"; echo '```'
+            echo "run $GITHUB_RUN_ID, commit $GITHUB_SHA, evidência sha256 $(sha256sum "$evidence" | cut -d' ' -f1)"; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Encerrar uso do bundle
+        if: ${{ always() }}
+        run: |
+          # A CI não tem delete no container WORM: o bundle expira pela retenção da Federation e só é aceito nesta execução.
+          rm -rf "$ECEL_WORK/bundle" "$ECEL_WORK/bundle.tar"
+
+  acceptance:
+    needs: [quality, apply]
+    if: ${{ !cancelled() && needs.quality.result == 'success' && (inputs.diagnose || needs.apply.result == 'success') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    environment: lab-plan
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/lab-session
+        with:
+          role: plan
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          principal-id: ${{ secrets.AZURE_PRINCIPAL_ID }}
+          state-account: ${{ secrets.TF_STATE_ACCOUNT }}
+      - name: No-op plan e inventário
+        id: noop
+        env:
+          DIAGNOSE: ${{ inputs.diagnose }}
+          LAB_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          LAB_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          WORKLOAD_SUBNET_ID: ${{ secrets.WORKLOAD_SUBNET_ID }}
+          LAB_OWNER_EMAIL: ${{ secrets.LAB_OWNER_EMAIL }}
+          BACKEND_CLIENT_ID: ${{ secrets.BACKEND_CLIENT_ID }}
+          INGRESS_CLIENT_ID: ${{ secrets.INGRESS_CLIENT_ID }}
+          PLATFORM_ACCEPTANCE_SHA256: ${{ secrets.PLATFORM_ACCEPTANCE_SHA256 }}
+          CAPACITY_ACCEPTANCE_SHA256: ${{ secrets.CAPACITY_ACCEPTANCE_SHA256 }}
+        run: |
+          umask 077
+          trap 'rm -f "$ECEL_WORK"/{lab.tfvars.json,live.tfplan,state.tfplan,live.log,state.log}' EXIT
+          python3 -B scripts/pipeline.py tfvars --out "$ECEL_WORK/lab.tfvars.json"
+          report() {
+            local comparison=$1 result=0
+            shift
+            terraform -chdir="$LAB_DIR" plan -detailed-exitcode -lock-timeout=60s \
+              -var-file="$ECEL_WORK/lab.tfvars.json" -out="$ECEL_WORK/$comparison.tfplan" "$@" \
+              > "$ECEL_WORK/$comparison.log" 2>&1 || result=$?
+            case "$result" in
+              0|2)
+                if ! terraform -chdir="$LAB_DIR" show -json "$ECEL_WORK/$comparison.tfplan" \
+                  | python3 -B scripts/pipeline.py plan-diff --comparison "$comparison" \
+                  | tee -a "$GITHUB_STEP_SUMMARY"; then
+                  echo "::error title=Diagnóstico Terraform::Falha ao gerar o resumo sanitizado do plan ($comparison)."
+                  return 1
+                fi
+                ;;
+              *)
+                echo "::error title=Terraform plan::Falha na execução do plan ($comparison, exit $result). Verifique backend, lease e permissões da ci-plan."
+                if grep -q 'Error acquiring the state lock' "$ECEL_WORK/$comparison.log"; then
+                  echo "::error title=Lease Terraform::Confirme qual execução usa o state do LAB antes de repetir o plan."
+                fi
+                ;;
+            esac
+            return "$result"
+          }
+          live=0
+          report live || live=$?
+          if [[ "$DIAGNOSE" == true && "$live" == 2 ]]; then
+            state=0
+            report state -refresh=false || state=$?
+            case "$state" in
+              0) echo 'A diferença só apareceu com refresh. Compare os caminhos de leitura com o contrato ARM para distinguir drift, normalização e inconsistência eventual.' | tee -a "$GITHUB_STEP_SUMMARY" ;;
+              2) echo 'Há mudanças mesmo sem refresh. Compare os caminhos dos dois planos antes de atribuir a causa à leitura do provider.' | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            esac
+          fi
+          if [[ "$live" == 2 ]]; then
+            echo "::error title=Aceite Terraform::O plan com refresh contém mudanças. Consulte endereços, ações e atributos no resumo."
+          fi
+          [[ "$live" == 0 ]] || exit "$live"
+          terraform -chdir="$LAB_DIR" show -json | python3 -B scripts/pipeline.py inventory > "$ECEL_WORK/inventory.json"
+          { echo '### Inventário'; echo '```json'; cat "$ECEL_WORK/inventory.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Sondas de aceite
+        if: ${{ !cancelled() && (steps.noop.outcome == 'success' || (inputs.diagnose && steps.noop.outcome == 'failure')) }}
+        run: |
+          terraform -chdir="$LAB_DIR" output -json function_names > "$ECEL_WORK/functions.json"
+          terraform -chdir="$LAB_DIR" output -raw shipment_api > "$ECEL_WORK/api.url"
+          status() { curl -sS -o /dev/null -w '%{http_code}' --max-time 20 -X POST -H 'Content-Type: application/json' --data '{}' "$1"; }
+          failed=0
+          for app in ingestion consumer; do
+            name=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$ECEL_WORK/functions.json" "$app")
+            if ! site=$(az resource show --resource-group "$LAB_GROUP" --name "$name" \
+              --resource-type Microsoft.Web/sites --api-version 2024-11-01 \
+              --query '{state:properties.state, host:properties.defaultHostName}' --output json --only-show-errors); then
+              echo "::error title=Aceite Azure Functions::Falha ao ler estado e hostname de $app."
+              failed=3
+              continue
+            fi
+            IFS=$'\t' read -r state host < <(jq -r '[.state // "-", .host // "-"] | @tsv' <<< "$site")
+            if [[ "$state" != Running || "$host" == - || -z "$host" ]]; then
+              case "$state" in Running|Stopped|Starting|Stopping) ;; *) state=indisponível ;; esac
+              echo "::error title=Aceite Azure Functions::$app está $state ou sem hostname. Esperado Running com hostname."
+              failed=3
+              continue
+            fi
+            case "$app" in ingestion) expected=401 ;; consumer) expected=403 ;; esac
+            code=$(status "https://$host/api/shipments/events") || code=000
+            echo "$app Running. HTTP direto $code (esperado $expected)." | tee -a "$GITHUB_STEP_SUMMARY"
+            if [[ "$code" != "$expected" ]]; then
+              echo "::error title=Aceite Azure Functions::$app retornou HTTP $code no acesso direto, esperado $expected."
+              failed=3
+            fi
+          done
+          code=$(status "$(cat "$ECEL_WORK/api.url")") || code=000
+          echo "APIM sem token HTTP $code (esperado 401)." | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ "$code" != 401 ]]; then
+            echo "::error title=Aceite APIM::A chamada sem token retornou HTTP $code, esperado 401."
+            failed=3
+          fi
+          exit "$failed"
+      - name: Lifecycle, custo e handoff
+        run: |
+          {
+            echo "### Lifecycle sob demanda"
+            echo "O LAB permanece provisionado até o owner disparar cleanup.yml; nada é removido automaticamente."
+            echo "Custo: envelope do exercício conforme docs/ARCHITECTURE.md; o budget só alerta."
+            echo "Handoff: 202 via APIM, sequência, replay, conflito, DLQs e projeção são exercícios com identidade humana."
+          } >> "$GITHUB_STEP_SUMMARY"

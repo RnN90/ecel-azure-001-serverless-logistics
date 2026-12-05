@@ -1,0 +1,83 @@
+# Sessão autenticada nos jobs protegidos de Deploy, Cleanup e Platform Acceptance.
+# Terraform verificado por SHA-256, troca OIDC por Managed Identity CI (Workload Identity Federation),
+# Identity Guard por claims do access token e backend azurerm exclusivo do LAB com lease nativo.
+# Sem action de terceiros; o Azure CLI é o da imagem do runner, com diretório de configuração isolado.
+name: LAB session
+description: Terraform verificado, OIDC Entra, Identity Guard e backend exclusivo do ECEL-AZURE-001.
+inputs:
+  role:
+    description: Identidade CI (plan ou deploy).
+    required: true
+  tenant-id:
+    description: Tenant Entra do LAB (environment secret).
+    required: true
+  subscription-id:
+    description: Assinatura do LAB (environment secret).
+    required: true
+  client-id:
+    description: Client ID da Managed Identity CI do environment (environment secret).
+    required: true
+  principal-id:
+    description: Object ID da Managed Identity CI do environment (environment secret).
+    required: true
+  state-account:
+    description: Storage Account do state e dos bundles da Federation (environment secret).
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Terraform e OIDC Entra
+      shell: bash --noprofile --norc -euo pipefail {0}
+      env:
+        ROLE: ${{ inputs.role }}
+        LAB_TENANT_ID: ${{ inputs.tenant-id }}
+        CI_CLIENT_ID: ${{ inputs.client-id }}
+      run: |
+        case "$ROLE" in plan|deploy) ;; *) echo "identidade CI não autorizada" >&2; exit 3 ;; esac
+        work="$RUNNER_TEMP/ecel"
+        mkdir -m 700 "$work"
+        python3 -B scripts/pipeline.py install-terraform --prefix "$work/bin" --cache "$work/cache" >/dev/null
+        echo "$work/bin" >> "$GITHUB_PATH"
+        "$work/bin/terraform" version
+        export AZURE_CONFIG_DIR="$work/az"
+        az version --output tsv --query '"azure-cli"'
+        python3 -B scripts/pipeline.py oidc-token --out "$work/oidc-token"
+        az login --service-principal --username "$CI_CLIENT_ID" --tenant "$LAB_TENANT_ID" \
+          --federated-token "$(cat "$work/oidc-token")" --allow-no-subscriptions --only-show-errors --output none
+        rm -f "$work/oidc-token"
+        {
+          echo "AZURE_CONFIG_DIR=$work/az"
+          echo "AZURE_CORE_COLLECT_TELEMETRY=false"
+          echo "TF_DATA_DIR=$work/tf-data"
+          echo "ECEL_WORK=$work"
+        } >> "$GITHUB_ENV"
+    - name: Identity Guard e backend do LAB
+      shell: bash --noprofile --norc -euo pipefail {0}
+      env:
+        ROLE: ${{ inputs.role }}
+        LAB_TENANT_ID: ${{ inputs.tenant-id }}
+        LAB_SUBSCRIPTION_ID: ${{ inputs.subscription-id }}
+        CI_CLIENT_ID: ${{ inputs.client-id }}
+        CI_PRINCIPAL_ID: ${{ inputs.principal-id }}
+        STATE_ACCOUNT: ${{ inputs.state-account }}
+      run: |
+        az account set --subscription "$LAB_SUBSCRIPTION_ID" --only-show-errors
+        az account show --output json --only-show-errors > "$ECEL_WORK/account.json"
+        az account get-access-token --resource https://management.azure.com/ --query accessToken --output tsv --only-show-errors \
+          | python3 -B scripts/pipeline.py identity --role "$ROLE" --account "$ECEL_WORK/account.json"
+        rm -f "$ECEL_WORK/account.json"
+        # Terraform troca o ID token do GitHub diretamente (use_oidc no provider e no backend).
+        {
+          echo "ARM_CLIENT_ID=$CI_CLIENT_ID"
+          echo "ARM_TENANT_ID=$LAB_TENANT_ID"
+          echo "ARM_SUBSCRIPTION_ID=$LAB_SUBSCRIPTION_ID"
+          echo "ARM_USE_OIDC=true"
+        } >> "$GITHUB_ENV"
+        export ARM_CLIENT_ID="$CI_CLIENT_ID" ARM_TENANT_ID="$LAB_TENANT_ID" ARM_SUBSCRIPTION_ID="$LAB_SUBSCRIPTION_ID" ARM_USE_OIDC=true
+        grep -Eqx '[[:space:]]*key[[:space:]]*=[[:space:]]*"labs/azure-001/lab/terraform.tfstate"' terraform/environments/lab/versions.tf
+        grep -Eqx '[[:space:]]*container_name[[:space:]]*=[[:space:]]*"tfstate-azure001"' terraform/environments/lab/versions.tf
+        # Endpoint do storage aberto só para identidades Entra (DECISION 06): sem login OIDC válido, o init falha aqui.
+        terraform -chdir=terraform/environments/lab init -input=false -lockfile=readonly \
+          -backend-config="storage_account_name=$STATE_ACCOUNT" > "$ECEL_WORK/init.log" 2>&1 \
+          || { tail -n 20 "$ECEL_WORK/init.log"; exit 1; }
+        echo "backend: tfstate-azure001/labs/azure-001/lab/terraform.tfstate (lease nativo)"

@@ -1,0 +1,90 @@
+# AZF-007 — Platform Acceptance do AZURE-001: autenticação OIDC efetiva, Identity Guard, backend autenticado e
+# negativas por identidade CI, sem criar recursos nem o state do LAB. Somente workflow_dispatch na main.
+# Jobs autenticados em runners GitHub-hosted efêmeros. A fronteira de
+# credencial é o environment restrito à main, com subject OIDC imutável e aprovação humana.
+name: Platform Acceptance
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ecel-azure-001-lab-state
+  cancel-in-progress: false
+env:
+  CHECKPOINT_DISABLE: "1"
+  TF_IN_AUTOMATION: "1"
+  TF_INPUT: "0"
+  LAB_DIR: terraform/environments/lab
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+jobs:
+  plan-identity:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    environment: lab-plan
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/lab-session
+        with:
+          role: plan
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          principal-id: ${{ secrets.AZURE_PRINCIPAL_ID }}
+          state-account: ${{ secrets.TF_STATE_ACCOUNT }}
+      - name: Isolamento da ci-plan (probes não destrutivos)
+        env:
+          FOUNDATION_STATE_ACCOUNT: ${{ secrets.FOUNDATION_STATE_ACCOUNT }}
+          DEPLOY_CLIENT_ID: ${{ secrets.DEPLOY_CLIENT_ID }}
+          LAB_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        run: scripts/isolation_probe.sh plan
+      - name: Backend e leitura autorizados (sem escrita)
+        env:
+          TF_STATE_ACCOUNT: ${{ secrets.TF_STATE_ACCOUNT }}
+        run: |
+          az storage blob list --auth-mode login --account-name "$TF_STATE_ACCOUNT" --container-name tfstate-azure001 \
+            --num-results 5 --query 'length(@)' --output tsv --only-show-errors > /dev/null
+          terraform -chdir="$LAB_DIR" state list > "$ECEL_WORK/state.txt"
+          az group show --name rg-ecel-azure001-lab --query location --output tsv --only-show-errors > /dev/null
+          echo "| ci-plan | blob list autenticado, state list ($(wc -l < "$ECEL_WORK/state.txt") endereços), Reader no RG do LAB | PASS |" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-identity:
+    needs: plan-identity
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    environment: lab-deploy
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/lab-session
+        with:
+          role: deploy
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          principal-id: ${{ secrets.AZURE_PRINCIPAL_ID }}
+          state-account: ${{ secrets.TF_STATE_ACCOUNT }}
+      - name: Isolamento da ci-deploy (probes não destrutivos)
+        env:
+          FOUNDATION_STATE_ACCOUNT: ${{ secrets.FOUNDATION_STATE_ACCOUNT }}
+        run: scripts/isolation_probe.sh deploy
+      - name: Backend e leitura autorizados (sem escrita)
+        env:
+          TF_STATE_ACCOUNT: ${{ secrets.TF_STATE_ACCOUNT }}
+        run: |
+          terraform -chdir="$LAB_DIR" state list > "$ECEL_WORK/state.txt"
+          az network vnet subnet list --resource-group rg-ecel-azure001-platform --vnet-name vnet-ecel-azure001-lab \
+            --query 'length(@)' --output tsv --only-show-errors > /dev/null
+          echo "| ci-deploy | state list ($(wc -l < "$ECEL_WORK/state.txt") endereços), leitura da subnet pela Subnet Join | PASS |" >> "$GITHUB_STEP_SUMMARY"

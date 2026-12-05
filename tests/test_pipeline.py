@@ -1,0 +1,684 @@
+"""Controles dos jobs autenticados: identidade, preflight, gate OneDeploy, saved plan e resumo sanitizado."""
+
+import base64
+import json
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import pipeline
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "azure-responses"
+
+TENANT = "11111111-1111-1111-1111-111111111111"
+SUBSCRIPTION = "22222222-2222-2222-2222-222222222222"
+CLIENT = "33333333-3333-3333-3333-333333333333"
+PRINCIPAL = "44444444-4444-4444-4444-444444444444"
+NOW = datetime(2026, 12, 2, 15, 0, tzinfo=UTC)
+ENV = {
+    "GITHUB_REPOSITORY": "RnN90/ecel-azure-001-serverless-logistics",
+    "GITHUB_REPOSITORY_ID": "1",
+    "GITHUB_SHA": "a" * 40,
+    "GITHUB_WORKFLOW_REF": "RnN90/ecel-azure-001-serverless-logistics/.github/workflows/deploy.yml@refs/heads/main",
+    "GITHUB_RUN_ID": "42",
+    "GITHUB_RUN_ATTEMPT": "1",
+    "TF_STATE_ACCOUNT": "stecelfedexample",
+}
+EXPECTED = {
+    "tenant": TENANT,
+    "subscription": SUBSCRIPTION,
+    "client": CLIENT,
+    "principal": PRINCIPAL,
+}
+MIRID = (
+    f"/subscriptions/{SUBSCRIPTION}/resourcegroups/rg-ecel-azure001-platform"
+    "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-ecel-azure001-ci-plan"
+)
+
+
+def token(**overrides: str) -> str:
+    claims = {
+        "tid": TENANT,
+        "oid": PRINCIPAL,
+        "appid": CLIENT,
+        "xms_mirid": MIRID,
+    } | overrides
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=")
+    return f"header.{payload.decode()}.signature"
+
+
+def account(**overrides: Any) -> dict[str, Any]:
+    value = {
+        "id": SUBSCRIPTION,
+        "tenantId": TENANT,
+        "user": {"type": "servicePrincipal", "name": CLIENT},
+    }
+    return value | overrides
+
+
+def change(address: str, actions: list[str], **after: Any) -> dict[str, Any]:
+    kind = address.split(".")[-2]
+    return {
+        "address": address,
+        "type": kind,
+        "change": {"actions": actions, "after": after, "after_unknown": {}},
+    }
+
+
+def test_identity_requires_exact_managed_identity_tenant_and_subscription() -> None:
+    assert pipeline.identity(token(), account(), "plan", EXPECTED).startswith("PASS")
+    for bad_token, bad_account, role in (
+        (token(tid=SUBSCRIPTION), account(), "plan"),
+        (token(oid=CLIENT), account(), "plan"),
+        (token(appid=PRINCIPAL), account(), "plan"),
+        (token(xms_mirid=MIRID.replace("ci-plan", "ci-deploy")), account(), "plan"),
+        (token(), account(), "deploy"),
+        (token(), account(id=TENANT), "plan"),
+        (token(), account(user={"type": "user", "name": CLIENT}), "plan"),
+        ("not-a-jwt", account(), "plan"),
+    ):
+        with pytest.raises(pipeline.Refused):
+            pipeline.identity(bad_token, bad_account, role, EXPECTED)
+
+
+def test_onedeploy_bootstrap_only_while_route_has_no_evidence() -> None:
+    assert pipeline.onedeploy_gate({}, bootstrap=True).startswith("BOOTSTRAP")
+    for value in ("b" * 64, "pending"):
+        with pytest.raises(pipeline.Refused, match="já tem evidência"):
+            pipeline.onedeploy_gate(
+                {"ONEDEPLOY_ROUTE_ACCEPTANCE_SHA256": value}, bootstrap=True
+            )
+
+
+def test_onedeploy_gate_is_fail_closed_until_route_is_accepted() -> None:
+    with pytest.raises(pipeline.Refused, match="ONEDEPLOY-ROUTE"):
+        pipeline.onedeploy_gate({})
+    with pytest.raises(pipeline.Refused):
+        pipeline.onedeploy_gate({"ONEDEPLOY_ROUTE_ACCEPTANCE_SHA256": "pending"})
+    assert pipeline.onedeploy_gate(
+        {"ONEDEPLOY_ROUTE_ACCEPTANCE_SHA256": "b" * 64}
+    ).startswith("PASS")
+
+
+def test_preflight_inputs_requires_platform_and_capacity_not_route() -> None:
+    environ = {
+        "LAB_SUBSCRIPTION_ID": SUBSCRIPTION,
+        "WORKLOAD_SUBNET_ID": f"/subscriptions/{SUBSCRIPTION}/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/v/subnets/s",
+        "PLATFORM_ACCEPTANCE_SHA256": "c" * 64,
+        "CAPACITY_ACCEPTANCE_SHA256": "d" * 64,
+    }
+    assert pipeline.preflight_inputs("destroy", environ)["verdict"] == "PASS"
+    # A rota de publicação depende da infraestrutura: não bloqueia o plan nem o apply de criação.
+    assert "onedeploy_route" not in pipeline.preflight_inputs("apply", environ)
+    routed = environ
+    for name, value in (
+        ("PLATFORM_ACCEPTANCE_SHA256", ""),
+        ("CAPACITY_ACCEPTANCE_SHA256", "x" * 64),
+        ("WORKLOAD_SUBNET_ID", "/subscriptions/other/subnets/s"),
+    ):
+        with pytest.raises(pipeline.Refused):
+            pipeline.preflight_inputs("apply", routed | {name: value})
+
+
+RUNTIMES = json.loads(
+    (Path(__file__).parent / "fixtures/flex-runtimes-python.json").read_text()
+)
+RUNTIME_NOW = datetime(2026, 12, 2, tzinfo=UTC)
+
+
+def test_preflight_cloud_checks_region_providers_and_flex_runtime() -> None:
+    providers = [
+        {"namespace": name, "state": "Registered"} for name in pipeline.PROVIDERS
+    ]
+    group = {"name": "rg-ecel-azure001-lab", "location": "eastus2"}
+    assert (
+        pipeline.preflight_cloud(providers, group, RUNTIMES, RUNTIME_NOW)["verdict"]
+        == "PASS"
+    )
+    with pytest.raises(pipeline.Refused, match="Microsoft.Web"):
+        pipeline.preflight_cloud(providers[:-1], group, RUNTIMES, RUNTIME_NOW)
+    with pytest.raises(pipeline.Refused):
+        pipeline.preflight_cloud(
+            providers, group | {"location": "eastus"}, RUNTIMES, RUNTIME_NOW
+        )
+    with pytest.raises(pipeline.Refused):
+        pipeline.preflight_cloud(providers, group, RUNTIMES[:1], RUNTIME_NOW)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"sku": {"skuCode": "Y1"}},
+        {"name": "node"},
+        {"version": "3.13.0"},
+        {"sku": None},
+        {"endOfLifeDate": "2026-11-30T00:00:00Z"},
+    ],
+)
+def test_flex_runtime_contract_fails_closed(change: dict[str, object]) -> None:
+    assert not pipeline.flex_python_313([RUNTIMES[1] | change], RUNTIME_NOW)
+
+
+def test_flex_runtime_accepts_real_eastus2_response() -> None:
+    """Resposta real de 03/12/2026 (CLI 2.88.0): endOfLifeDate como Date JavaScript em UTC."""
+    real = json.loads(
+        (
+            Path(__file__).parent
+            / "fixtures/flex-runtimes-python-eastus2-20261203.json"
+        ).read_text()
+    )
+    assert pipeline.flex_python_313(real, RUNTIME_NOW)
+    expired = datetime(2029, 10, 31, tzinfo=UTC)
+    assert not pipeline.flex_python_313(real, expired)
+
+
+def test_flex_runtime_rejects_unknown_date_format() -> None:
+    for value in (
+        "31/10/2029",
+        "2029-10-31T00:00:00",
+        "Wed Oct 31 2029 00:00:00 GMT-0300 (Brasilia Standard Time)",
+        "Wed Oct 31 2029 00:00:00 GMT+0000",
+    ):
+        with pytest.raises(pipeline.Refused):
+            pipeline.flex_python_313(
+                [RUNTIMES[1] | {"endOfLifeDate": value}], RUNTIME_NOW
+            )
+    assert pipeline.flex_python_313(
+        [RUNTIMES[1] | {"endOfLifeDate": None}], RUNTIME_NOW
+    )
+
+
+def bundle(tmp_path: Path) -> tuple[Path, Path, Path]:
+    plan = tmp_path / "tfplan"
+    plan.write_bytes(b"plan")
+    summary = tmp_path / "summary.md"
+    summary.write_text("### Terraform plan (apply)\n")
+    for app in pipeline.APPS:
+        (tmp_path / f"{app}-release.zip").write_bytes(app.encode())
+    return plan, tmp_path, summary
+
+
+def test_manifest_binds_run_commit_backend_dependencies_and_packages(
+    tmp_path: Path,
+) -> None:
+    plan, packages, summary = bundle(tmp_path)
+    record = pipeline.manifest("apply", plan, packages, summary, ENV, NOW)
+    assert set(record["packages_sha256"]) == {
+        "ingestion-release.zip",
+        "consumer-release.zip",
+    }
+    assert set(record["requirements_sha256"]) == set(pipeline.APPS)
+    assert record["backend"]["key"] == "labs/azure-001/lab/terraform.tfstate"
+    assert "stecelfedexample" not in json.dumps(record)
+    later = NOW + timedelta(hours=1)
+    assert pipeline.verify(
+        record, "apply", plan, packages, summary, ENV, later
+    ).startswith("PASS")
+
+    for environ in (
+        ENV | {"GITHUB_RUN_ID": "43"},
+        ENV | {"GITHUB_SHA": "b" * 40},
+        ENV | {"TF_STATE_ACCOUNT": "other"},
+    ):
+        with pytest.raises(pipeline.Refused):
+            pipeline.verify(record, "apply", plan, packages, summary, environ, later)
+    with pytest.raises(pipeline.Refused, match="expirado"):
+        pipeline.verify(
+            record, "apply", plan, packages, summary, ENV, NOW + timedelta(hours=5)
+        )
+    with pytest.raises(pipeline.Refused):
+        pipeline.verify(record, "destroy", plan, packages, summary, ENV, later)
+    (packages / "consumer-release.zip").write_bytes(b"tampered")
+    with pytest.raises(pipeline.Refused, match="packages_sha256"):
+        pipeline.verify(record, "apply", plan, packages, summary, ENV, later)
+
+
+def test_destroy_manifest_does_not_require_packages(tmp_path: Path) -> None:
+    plan = tmp_path / "tfplan"
+    plan.write_bytes(b"plan")
+    summary = tmp_path / "summary.md"
+    summary.write_text("destroy\n")
+    record = pipeline.manifest("destroy", plan, tmp_path, summary, ENV, NOW)
+    assert record["packages_sha256"] == {}
+    assert pipeline.verify(
+        record, "destroy", plan, tmp_path, summary, ENV, NOW + timedelta(hours=3)
+    )
+
+
+def test_summarize_refuses_out_of_kind_plans() -> None:
+    create = {
+        "resource_changes": [
+            change("module.transport.azurerm_eventgrid_topic.events", ["create"])
+        ]
+    }
+    replace = {
+        "resource_changes": [
+            change("azurerm_api_management.gateway", ["delete", "create"])
+        ]
+    }
+    delete = {
+        "resource_changes": [change("azurerm_api_management.gateway", ["delete"])]
+    }
+    assert "1 to add" in pipeline.summarize(create, "apply")
+    assert "1 to destroy" in pipeline.summarize(delete, "destroy")
+    for show, kind in (
+        (replace, "apply"),
+        (create, "destroy"),
+        ({}, "destroy"),
+    ):
+        with pytest.raises(pipeline.Refused):
+            pipeline.summarize(show, kind)
+
+
+def test_summarize_refusal_names_blocked_addresses_and_reason() -> None:
+    tainted = change("azurerm_application_insights.lab", ["delete", "create"])
+    tainted["action_reason"] = "replace_because_tainted"
+    with pytest.raises(pipeline.Refused) as error:
+        pipeline.summarize({"resource_changes": [tainted]}, "apply")
+    message = str(error.value)
+    assert (
+        "azurerm_application_insights.lab (delete, create; replace_because_tainted)"
+        in message
+    )
+    assert "<uuid>" not in message and SUBSCRIPTION not in message
+
+
+def test_plan_diff_exposes_paths_without_plan_values_or_dynamic_keys() -> None:
+    app = change("module.ingestion.azapi_resource.app", ["update"])
+    app["change"].update(
+        before={
+            "body": {
+                "properties": {
+                    "serverFarmId": "/subscriptions/privateTenant/resourceGroups/privateGroup/providers/Microsoft.Web/serverFarms/privatePlan",
+                    "siteConfig": {"minTlsVersion": "old", "opaqueKey": "old"},
+                }
+            },
+            "protocols": ["https"],
+            "tags": {"privateKey": "old"},
+            "output": {"properties": {"defaultHostName": "old"}},
+        },
+        after={
+            "body": {
+                "properties": {
+                    "serverFarmId": "/subscriptions/privateTenant/resourceGroups/privateGroup/providers/Microsoft.Web/serverfarms/privatePlan",
+                    "siteConfig": {"minTlsVersion": "new", "opaqueKey": "new"},
+                }
+            },
+            "protocols": ["https"],
+            "tags": {"privateKey": "new"},
+        },
+        after_unknown={"output": True, "protocols": [False]},
+    )
+    refresh = change(
+        'module.consumer.azapi_update_resource.basic_auth["opaqueIndex"]', ["update"]
+    )
+    refresh["change"].update(
+        before={"body": {"properties": {"allow": True}}},
+        after={"body": {"properties": {"allow": False}}},
+    )
+    output = {"actions": ["update"], "before": "old", "after": "new"}
+    result = pipeline.plan_diff(
+        {
+            "resource_changes": [app],
+            "resource_drift": [refresh],
+            "output_changes": {"shipment_api": output},
+        },
+        "live",
+    )
+    assert "body.properties.siteConfig.minTlsVersion" in result
+    assert "serverFarms → serverfarms" in result
+    assert "leitura do provider" in result and "body.properties.allow" in result
+    assert "`output` | desconhecido até o apply" in result
+    assert "`tags` | mudança de valor" in result and "`output.shipment_api`" in result
+    for value in (
+        "old",
+        "new",
+        "privateKey",
+        "opaqueKey",
+        "opaqueIndex",
+        "privatePlan",
+        "privateTenant",
+        "privateGroup",
+        "protocols",
+    ):
+        assert value not in result
+
+
+def test_summarize_publishes_rbac_grants_and_enforces_allowlist_and_scope() -> None:
+    scope = f"/subscriptions/{SUBSCRIPTION}/resourceGroups/rg-ecel-azure001-lab/providers/Microsoft.ServiceBus/namespaces/n/queues/q"
+    grant = change(
+        "azurerm_role_assignment.receiver",
+        ["create"],
+        role_definition_name="Azure Service Bus Data Receiver",
+        scope=scope,
+    )
+    text = pipeline.summarize({"resource_changes": [grant]}, "apply")
+    assert "Azure Service Bus Data Receiver" in text
+    assert SUBSCRIPTION not in text and "<uuid>" in text
+    unknown = change(
+        "azurerm_role_assignment.publisher",
+        ["create"],
+        role_definition_name="EventGrid Data Sender",
+    )
+    unknown["change"]["after_unknown"] = {"scope": True}
+    assert "conhecido somente após o apply" in pipeline.summarize(
+        {"resource_changes": [unknown]}, "apply"
+    )
+    for role, target in (
+        ("Owner", scope),
+        ("Contributor", scope),
+        ("User Access Administrator", scope),
+        ("Azure Service Bus Data Receiver", f"/subscriptions/{SUBSCRIPTION}"),
+        (
+            "Azure Service Bus Data Receiver",
+            scope.replace("rg-ecel-azure001-lab", "rg-ecel-azure001-platform"),
+        ),
+    ):
+        bad = change(
+            "azurerm_role_assignment.x",
+            ["create"],
+            role_definition_name=role,
+            scope=target,
+        )
+        with pytest.raises(pipeline.Refused):
+            pipeline.summarize({"resource_changes": [bad]}, "apply")
+
+
+def test_inventory_walks_nested_modules_and_residuals_fail_closed() -> None:
+    state = {
+        "values": {
+            "root_module": {
+                "resources": [
+                    {"address": "azurerm_api_management.gateway", "mode": "managed"}
+                ],
+                "child_modules": [
+                    {
+                        "resources": [
+                            {
+                                "address": "module.consumer.azurerm_service_plan.flex",
+                                "mode": "managed",
+                            },
+                            {"address": "module.consumer.data.x", "mode": "data"},
+                        ]
+                    }
+                ],
+            }
+        }
+    }
+    assert pipeline.inventory(state) == [
+        "azurerm_api_management.gateway",
+        "module.consumer.azurerm_service_plan.flex",
+    ]
+    assert pipeline.inventory({}) == []
+    assert pipeline.residuals([])["verdict"] == "PASS"
+    found = pipeline.residuals([{"type": "Microsoft.Web/sites", "name": "app"}])
+    assert found["verdict"] == "FAIL" and found["residuals"] == [
+        "Microsoft.Web/sites/app"
+    ]
+
+
+def test_tfvars_requires_every_input_and_is_private(tmp_path: Path) -> None:
+    environ = {
+        "LAB_SUBSCRIPTION_ID": SUBSCRIPTION,
+        "LAB_TENANT_ID": TENANT,
+        "WORKLOAD_SUBNET_ID": "/subscriptions/x/subnets/s",
+        "LAB_OWNER_EMAIL": "owner@example.invalid",
+        "BACKEND_CLIENT_ID": CLIENT,
+        "INGRESS_CLIENT_ID": PRINCIPAL,
+        "PLATFORM_ACCEPTANCE_SHA256": "c" * 64,
+        "CAPACITY_ACCEPTANCE_SHA256": "d" * 64,
+    }
+    out = tmp_path / "lab.tfvars.json"
+    pipeline.tfvars(out, environ)
+    assert out.stat().st_mode & 0o777 == 0o600
+    written = json.loads(out.read_text())
+    assert "workload_start_utc" not in written
+    assert "runner_egress_ip" not in written
+    with pytest.raises(pipeline.Refused, match="LAB_OWNER_EMAIL"):
+        pipeline.tfvars(
+            tmp_path / "other.json",
+            environ | {"LAB_OWNER_EMAIL": ""},
+        )
+
+
+def test_main_returns_3_on_refusal(capsys: pytest.CaptureFixture[str]) -> None:
+    assert pipeline.main(["onedeploy-gate"]) == 3
+    assert "ONEDEPLOY-ROUTE" in capsys.readouterr().err
+    assert pipeline.main(["onedeploy-gate", "--bootstrap"]) == 0
+
+
+HOST = {
+    "client_id": "00000000-0000-0000-0000-0000000000c1",
+    "account_name": "ecelaz001xrt",
+}
+SETTINGS = {
+    "names": sorted(pipeline.HOST_STORAGE | {"APPLICATIONINSIGHTS_CONNECTION_STRING"}),
+    "credential": "managedidentity",
+    "clientId": HOST["client_id"],
+    "accountName": HOST["account_name"],
+}
+BASELINE = {
+    "minTlsVersion": "1.2",
+    "scmMinTlsVersion": "1.2",
+    "ftpsState": "Disabled",
+    "remoteDebuggingEnabled": False,
+}
+
+
+def effective(name: str) -> dict:
+    return json.loads((FIXTURES / name).read_text())
+
+
+def test_real_consumer_config_after_apply_passes() -> None:
+    """Configuração devolvida pelo Azure para a consumer do deploy 47394911674 (PR #19: PNA Disabled, sem regras)."""
+    site, web = effective("consumer-site.json"), effective("consumer-web-config.json")
+    assert site["publicNetworkAccess"] == "Disabled"
+    assert pipeline.access_restrictions("consumer", site, web, SETTINGS, HOST) == (
+        "PASS: consumer publicNetworkAccess=Disabled, regras principal=0, scm=0"
+    )
+
+
+def test_consumer_refuses_public_access_and_any_configured_rule() -> None:
+    site, web = effective("consumer-site.json"), effective("consumer-web-config.json")
+    runner = {
+        "ipAddress": "203.0.113.10/32",
+        "action": "Allow",
+        "priority": 100,
+        "name": "ci-runner-egress",
+    }
+    with pytest.raises(pipeline.Refused, match="acesso público"):
+        pipeline.access_restrictions(
+            "consumer", site | {"publicNetworkAccess": "Enabled"}, web, SETTINGS, HOST
+        )
+    for change in (
+        {"scmIpSecurityRestrictions": [runner, *web["scmIpSecurityRestrictions"]]},
+        {
+            "ipSecurityRestrictions": [
+                {"ipAddress": "0.0.0.0/0", "action": "Allow", "priority": 100}
+            ]
+        },
+        {
+            "scmIpSecurityRestrictions": [
+                {"ipAddress": "Any", "action": "Allow", "priority": 100}
+            ]
+        },
+    ):
+        with pytest.raises(pipeline.Refused, match="regra de acesso"):
+            pipeline.access_restrictions("consumer", site, web | change, SETTINGS, HOST)
+    with pytest.raises(pipeline.Refused, match="herda"):
+        pipeline.access_restrictions(
+            "consumer",
+            site,
+            web | {"scmIpSecurityRestrictionsUseMain": True},
+            SETTINGS,
+            HOST,
+        )
+
+
+def test_site_baseline_and_identity_host_storage_are_required() -> None:
+    """Controles do site que o Trivy não analisa e que o GET do AzAPI não devolve."""
+    site = {"publicNetworkAccess": "Enabled", "httpsOnly": True}
+    web = BASELINE | {"scmIpSecurityRestrictionsUseMain": False}
+    assert pipeline.access_restrictions(
+        "ingestion", site, web, SETTINGS, HOST
+    ).startswith("PASS")
+    for change in (
+        {"minTlsVersion": "1.0"},
+        {"scmMinTlsVersion": "1.1"},
+        {"ftpsState": "AllAllowed"},
+        {"remoteDebuggingEnabled": True},
+    ):
+        with pytest.raises(pipeline.Refused, match="baseline"):
+            pipeline.access_restrictions(
+                "ingestion", site, web | change, SETTINGS, HOST
+            )
+    with pytest.raises(pipeline.Refused, match="baseline"):
+        pipeline.access_restrictions(
+            "ingestion", site | {"httpsOnly": False}, web, SETTINGS, HOST
+        )
+    # Regressão do deploy 47227937507: AzureWebJobsStorage com chave ao lado das settings de identidade.
+    names = SETTINGS["names"]
+    for settings in (
+        SETTINGS | {"names": [*names, "AzureWebJobsStorage"]},
+        SETTINGS
+        | {"names": [n for n in names if n != "AzureWebJobsStorage__clientId"]},
+        SETTINGS | {"names": []},
+        {},
+        SETTINGS | {"credential": None},
+        SETTINGS | {"credential": "connectionstring"},
+        SETTINGS | {"clientId": "00000000-0000-0000-0000-0000000000ff"},
+        SETTINGS | {"clientId": None},
+        SETTINGS | {"accountName": "outraconta"},
+        SETTINGS | {"accountName": None},
+    ):
+        with pytest.raises(pipeline.Refused, match="identidade") as refused:
+            pipeline.access_restrictions("ingestion", site, web, settings, HOST)
+        assert HOST["client_id"] not in str(refused.value)
+        assert HOST["account_name"] not in str(refused.value)
+    # Sem valores esperados (output ausente), recusa em vez de aceitar qualquer valor.
+    for expected in ({}, {"client_id": None, "account_name": None}):
+        with pytest.raises(pipeline.Refused, match="identidade"):
+            pipeline.access_restrictions("ingestion", site, web, SETTINGS, expected)
+
+
+SUB = "/subscriptions/00000000-0000-0000-0000-00000000000c"
+LAB_RG = f"{SUB}/resourceGroups/rg-ecel-azure001-lab"
+COMPONENT = f"{LAB_RG}/providers/Microsoft.Insights/components/ecelaz001-x-monitor"
+RULE = (
+    f"{LAB_RG}/providers/Microsoft.AlertsManagement/smartDetectorAlertRules/"
+    "Failure Anomalies - ecelaz001-x-monitor"
+)
+GROUP = f"{LAB_RG}/providers/Microsoft.Insights/actionGroups/Application Insights Smart Detection"
+
+
+def _destroy_plan(component: str = COMPONENT) -> dict[str, Any]:
+    return {
+        "resource_changes": [
+            {
+                "address": "azurerm_application_insights.lab",
+                "change": {"actions": ["delete"], "before": {"id": component}},
+            }
+        ]
+    }
+
+
+def _found() -> dict[str, Any]:
+    return {
+        "rule": {
+            "id": RULE.lower(),
+            "properties": {
+                "scope": [COMPONENT.lower()],
+                "detector": {"id": "FailureAnomaliesDetector"},
+                "actionGroups": {"groupIds": [GROUP.lower()]},
+            },
+        },
+        "group": {
+            "id": GROUP,
+            "tags": None,
+            "properties": {
+                "emailReceivers": [],
+                "webhookReceivers": [],
+                "armRoleReceivers": [
+                    {"roleId": role} for role in sorted(pipeline.SMART_ROLES)
+                ],
+            },
+        },
+    }
+
+
+def test_generated_alerts_removes_rule_before_group_and_tolerates_absence() -> None:
+    plan = _destroy_plan()
+    assert pipeline.generated_alerts(plan, [RULE.lower(), GROUP], _found()) == [
+        RULE,
+        GROUP,
+    ]
+    # NotFound: já removidos (por exemplo, numa nova execução) não são alvo.
+    assert pipeline.generated_alerts(plan, [GROUP], _found() | {"rule": None}) == [
+        GROUP
+    ]
+    assert pipeline.generated_alerts(plan, [], {"rule": None, "group": None}) == []
+
+
+def test_generated_alerts_fails_closed_on_divergence() -> None:
+    plan = _destroy_plan()
+    other = f"{LAB_RG}/providers/Microsoft.Storage/storageAccounts/x"
+    with pytest.raises(pipeline.Refused, match="outros recursos"):
+        pipeline.generated_alerts(plan, [RULE, GROUP, other], _found())
+    with pytest.raises(pipeline.Refused, match="ausente"):
+        pipeline.generated_alerts({"resource_changes": []}, [RULE], _found())
+    with pytest.raises(pipeline.Refused, match="ausente"):
+        outside = COMPONENT.replace("rg-ecel-azure001-lab", "rg-ecel-foundation")
+        pipeline.generated_alerts(_destroy_plan(outside), [RULE], _found())
+    mutations = [
+        (
+            "rule",
+            {"scope": [f"{LAB_RG}/providers/Microsoft.Insights/components/other"]},
+        ),
+        ("rule", {"detector": {"id": "OtherDetector"}}),
+        ("rule", {"actionGroups": {"groupIds": [f"{GROUP}-external"]}}),
+        ("group", {"emailReceivers": [{"emailAddress": "x@example.invalid"}]}),
+        ("group", {"armRoleReceivers": [{"roleId": "owner-role"}]}),
+    ]
+    for name, change in mutations:
+        found = _found()
+        found[name]["properties"] |= change
+        with pytest.raises(pipeline.Refused, match="divergente"):
+            pipeline.generated_alerts(plan, [RULE, GROUP], found)
+    # Correspondência exata (revisão independente de 04/12/2026).
+    exact = [
+        ("rule", "lista de groupIds vazia", {"actionGroups": {"groupIds": []}}),
+        ("rule", "sem actionGroups", {"actionGroups": None}),
+        (
+            "rule",
+            "referência adicional",
+            {"actionGroups": {"groupIds": [GROUP, f"{GROUP}-external"]}},
+        ),
+        ("group", "receivers vazios", {"armRoleReceivers": []}),
+        (
+            "group",
+            "receiver esperado ausente",
+            {"armRoleReceivers": [{"roleId": min(pipeline.SMART_ROLES)}]},
+        ),
+        (
+            "group",
+            "receiver duplicado",
+            {
+                "armRoleReceivers": [
+                    {"roleId": r} for r in [*sorted(pipeline.SMART_ROLES)] * 2
+                ]
+            },
+        ),
+    ]
+    for name, _case, change in exact:
+        found = _found()
+        found[name]["properties"] |= change
+        with pytest.raises(pipeline.Refused, match="divergente"):
+            pipeline.generated_alerts(plan, [RULE, GROUP], found)
+    tagged = _found()
+    tagged["group"]["tags"] = {"owner": "someone"}
+    with pytest.raises(pipeline.Refused, match="divergente"):
+        pipeline.generated_alerts(plan, [RULE, GROUP], tagged)

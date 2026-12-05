@@ -1,0 +1,236 @@
+[
+  {
+    "appInsights": true,
+    "default": false,
+    "endOfLifeDate": "Fri Oct 31 2031 00:00:00 GMT+0000 (Coordinated Universal Time)",
+    "githubActionsProperties": {
+      "isSupported": true,
+      "supportedVersion": "3.15"
+    },
+    "name": "python",
+    "sku": {
+      "functionAppConfigProperties": {
+        "runtime": {
+          "name": "python",
+          "version": "3.15"
+        }
+      },
+      "instanceMemoryMB": [
+        {
+          "isDefault": false,
+          "size": "512"
+        },
+        {
+          "isDefault": true,
+          "size": "2048"
+        },
+        {
+          "isDefault": false,
+          "size": "4096"
+        }
+      ],
+      "maximumInstanceCount": {
+        "defaultValue": 100,
+        "highestMaximumInstanceCount": 1000,
+        "lowestMaximumInstanceCount": 1
+      },
+      "skuCode": "FC1"
+    },
+    "version": "3.15"
+  },
+  {
+    "appInsights": true,
+    "default": true,
+    "endOfLifeDate": "Thu Oct 31 2030 00:00:00 GMT+0000 (Coordinated Universal Time)",
+    "githubActionsProperties": {
+      "isSupported": true,
+      "supportedVersion": "3.14"
+    },
+    "name": "python",
+    "sku": {
+      "functionAppConfigProperties": {
+        "runtime": {
+          "name": "python",
+          "version": "3.14"
+        }
+      },
+      "instanceMemoryMB": [
+        {
+          "isDefault": false,
+          "size": "512"
+        },
+        {
+          "isDefault": true,
+          "size": "2048"
+        },
+        {
+          "isDefault": false,
+          "size": "4096"
+        }
+      ],
+      "maximumInstanceCount": {
+        "defaultValue": 100,
+        "highestMaximumInstanceCount": 1000,
+        "lowestMaximumInstanceCount": 1
+      },
+      "skuCode": "FC1"
+    },
+    "version": "3.14"
+  },
+  {
+    "appInsights": true,
+    "default": false,
+    "endOfLifeDate": "Wed Oct 31 2029 00:00:00 GMT+0000 (Coordinated Universal Time)",
+    "githubActionsProperties": {
+      "isSupported": true,
+      "supportedVersion": "3.13"
+    },
+    "name": "python",
+    "sku": {
+      "functionAppConfigProperties": {
+        "runtime": {
+          "name": "python",
+          "version": "3.13"
+        }
+      },
+      "instanceMemoryMB": [
+        {
+          "isDefault": false,
+          "size": "512"
+        },
+        {
+          "isDefault": true,
+          "size": "2048"
+        },
+        {
+          "isDefault": false,
+          "size": "4096"
+        }
+      ],
+      "maximumInstanceCount": {
+        "defaultValue": 100,
+        "highestMaximumInstanceCount": 1000,
+        "lowestMaximumInstanceCount": 1
+      },
+      "skuCode": "FC1"
+    },
+    "version": "3.13"
+  },
+  {
+    "appInsights": true,
+    "default": false,
+    "endOfLifeDate": "Tue Oct 31 2028 00:00:00 GMT+0000 (Coordinated Universal Time)",
+    "githubActionsProperties": {
+      "isSupported": true,
+      "supportedVersion": "3.12"
+    },
+    "name": "python",
+    "sku": {
+      "functionAppConfigProperties": {
+        "runtime": {
+          "name": "python",
+          "version": "3.12"
+        }
+      },
+      "instanceMemoryMB": [
+        {
+          "isDefault": false,
+          "size": "512"
+        },
+        {
+          "isDefault": true,
+          "size": "2048"
+        },
+        {
+          "isDefault": false,
+          "size": "4096"
+        }
+      ],
+      "maximumInstanceCount": {
+        "defaultValue": 100,
+        "highestMaximumInstanceCount": 1000,
+        "lowestMaximumInstanceCount": 1
+      },
+      "skuCode": "FC1"
+    },
+    "version": "3.12"
+  },
+  {
+    "appInsights": true,
+    "default": false,
+    "endOfLifeDate": "Sun Oct 31 2027 00:00:00 GMT+0000 (Coordinated Universal Time)",
+    "githubActionsProperties": {
+      "isSupported": true,
+      "supportedVersion": "3.11"
+    },
+    "name": "python",
+    "sku": {
+      "functionAppConfigProperties": {
+        "runtime": {
+          "name": "python",
+          "version": "3.11"
+        }
+      },
+      "instanceMemoryMB": [
+        {
+          "isDefault": false,
+          "size": "512"
+        },
+        {
+          "isDefault": true,
+          "size": "2048"
+        },
+        {
+          "isDefault": false,
+          "size": "4096"
+        }
+      ],
+      "maximumInstanceCount": {
+        "defaultValue": 100,
+        "highestMaximumInstanceCount": 1000,
+        "lowestMaximumInstanceCount": 1
+      },
+      "skuCode": "FC1"
+    },
+    "version": "3.11"
+  },
+  {
+    "appInsights": true,
+    "default": false,
+    "endOfLifeDate": "Sat Oct 31 2026 00:00:00 GMT+0000 (Coordinated Universal Time)",
+    "githubActionsProperties": {
+      "isSupported": true,
+      "supportedVersion": "3.10"
+    },
+    "name": "python",
+    "sku": {
+      "functionAppConfigProperties": {
+        "runtime": {
+          "name": "python",
+          "version": "3.10"
+        }
+      },
+      "instanceMemoryMB": [
+        {
+          "isDefault": false,
+          "size": "512"
+        },
+        {
+          "isDefault": true,
+          "size": "2048"
+        },
+        {
+          "isDefault": false,
+          "size": "4096"
+        }
+      ],
+      "maximumInstanceCount": {
+        "defaultValue": 100,
+        "highestMaximumInstanceCount": 1000,
+        "lowestMaximumInstanceCount": 1
+      },
+      "skuCode": "FC1"
+    },
+    "version": "3.10"
+  }
+]

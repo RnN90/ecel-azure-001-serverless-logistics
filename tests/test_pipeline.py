@@ -610,7 +610,7 @@ def test_generated_alerts_removes_rule_before_group_and_tolerates_absence() -> N
 def test_generated_alerts_fails_closed_on_divergence() -> None:
     plan = _destroy_plan()
     other = f"{LAB_RG}/providers/Microsoft.Storage/storageAccounts/x"
-    with pytest.raises(pipeline.Refused, match="outros recursos"):
+    with pytest.raises(pipeline.Refused, match=r"outro\(s\) recurso\(s\)"):
         pipeline.generated_alerts(plan, [RULE, GROUP, other], _found())
     with pytest.raises(pipeline.Refused, match="ausente"):
         pipeline.generated_alerts({"resource_changes": []}, [RULE], _found())
@@ -666,3 +666,41 @@ def test_generated_alerts_fails_closed_on_divergence() -> None:
     tagged["group"]["tags"] = {"owner": "someone"}
     with pytest.raises(pipeline.Refused, match="divergente"):
         pipeline.generated_alerts(plan, [RULE, GROUP], tagged)
+
+
+def test_generated_alerts_ignores_only_destroyed_and_confirmed_absent_ids() -> None:
+    """Cleanup 47459992623: o índice do ARM ainda listava recurso já destruído pelo destroy plan."""
+    cosmos = f"{LAB_RG}/providers/Microsoft.DocumentDB/databaseAccounts/ecelaz001-x-db"
+    plan = _destroy_plan()
+    plan["resource_changes"].append(
+        {
+            "address": "azurerm_cosmosdb_account.lab",
+            "change": {"actions": ["delete"], "before": {"id": cosmos}},
+        }
+    )
+    # No destroy plan e NotFound na leitura direta: entrada desatualizada do índice.
+    assert pipeline.generated_alerts(
+        plan, [RULE, GROUP, cosmos.lower()], _found(), [cosmos]
+    ) == [RULE, GROUP]
+    # No destroy plan, mas a leitura direta ainda o encontra: recusa e nomeia.
+    with pytest.raises(
+        pipeline.Refused,
+        match=r"1 outro\(s\).*Microsoft\.DocumentDB/databaseAccounts/ecelaz001-x-db \(ainda existe após o destroy\)",
+    ):
+        pipeline.generated_alerts(plan, [RULE, GROUP, cosmos], _found())
+    # NotFound não basta fora do destroy plan aprovado (sem allowlist por ausência).
+    other = f"{LAB_RG}/providers/Microsoft.Storage/storageAccounts/x"
+    with pytest.raises(
+        pipeline.Refused,
+        match=r"Microsoft\.Storage/storageAccounts/x \(fora do destroy plan\)",
+    ):
+        pipeline.generated_alerts(plan, [RULE, GROUP, other], _found(), [other])
+
+
+def test_generated_alerts_refusal_is_sanitized() -> None:
+    nested = f"{LAB_RG}/providers/Microsoft.Web/sites/app/slots/00000000-0000-0000-0000-000000000001"
+    with pytest.raises(pipeline.Refused) as refused:
+        pipeline.generated_alerts(_destroy_plan(), [nested], _found())
+    message = str(refused.value)
+    assert "Microsoft.Web/sites/slots/<uuid>" in message
+    assert "/subscriptions/" not in message and "resourceGroups" not in message

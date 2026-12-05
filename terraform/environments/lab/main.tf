@@ -32,7 +32,7 @@ resource "terraform_data" "readiness" {
 }
 
 module "transport" {
-  source = "git::https://github.com/RnN90/ecel-modules.git//modules/azure/event-grid-servicebus?ref=ee8d6bc121f4ff81bff6e86c6298bbb4242509b4"
+  source = "git::https://github.com/RnN90/ecel-modules.git//modules/azure/event-grid-servicebus?ref=0b0aebb9c283b6ab96e11555a110efe64e91b83f"
 
   name_prefix              = local.prefix
   location                 = local.location
@@ -47,7 +47,7 @@ module "transport" {
 }
 
 module "shipments" {
-  source = "git::https://github.com/RnN90/ecel-modules.git//modules/azure/cosmos-sql-serverless?ref=ee8d6bc121f4ff81bff6e86c6298bbb4242509b4"
+  source = "git::https://github.com/RnN90/ecel-modules.git//modules/azure/cosmos-sql-serverless?ref=0b0aebb9c283b6ab96e11555a110efe64e91b83f"
 
   account_name        = "${local.prefix}-db"
   location            = local.location
@@ -63,7 +63,7 @@ module "shipments" {
 }
 
 module "monitoring" {
-  source = "git::https://github.com/RnN90/ecel-modules.git//modules/azure/log-analytics-app-insights?ref=ee8d6bc121f4ff81bff6e86c6298bbb4242509b4"
+  source = "git::https://github.com/RnN90/ecel-modules.git//modules/azure/log-analytics-app-insights?ref=0b0aebb9c283b6ab96e11555a110efe64e91b83f"
 
   workspace_name            = "${local.prefix}-logs"
   application_insights_name = "${local.prefix}-monitor"
@@ -75,7 +75,7 @@ module "monitoring" {
 }
 
 module "ingestion" {
-  source = "git::https://github.com/RnN90/ecel-modules.git//modules/azure/function-app-flex?ref=ee8d6bc121f4ff81bff6e86c6298bbb4242509b4"
+  source = "git::https://github.com/RnN90/ecel-modules.git//modules/azure/function-app-flex?ref=0b0aebb9c283b6ab96e11555a110efe64e91b83f"
 
   name                                   = "${local.prefix}-in"
   resource_group_name                    = local.resource_group_name
@@ -97,7 +97,7 @@ module "ingestion" {
 }
 
 module "consumer" {
-  source = "git::https://github.com/RnN90/ecel-modules.git//modules/azure/function-app-flex?ref=ee8d6bc121f4ff81bff6e86c6298bbb4242509b4"
+  source = "git::https://github.com/RnN90/ecel-modules.git//modules/azure/function-app-flex?ref=0b0aebb9c283b6ab96e11555a110efe64e91b83f"
   # O AzAPI não serializa a VNet integration por subnet como o AzureRM (locks.ByID): os dois sites
   # compartilham a subnet do workload e são criados em sequência.
   depends_on = [module.ingestion]

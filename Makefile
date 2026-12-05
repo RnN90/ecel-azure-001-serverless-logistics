@@ -1,6 +1,5 @@
 PYTHON ?= python3.13
 TERRAFORM ?= terraform
-GITLEAKS ?= gitleaks
 ACTIONLINT ?= actionlint
 TRIVY ?= trivy
 UV ?= uv
@@ -27,7 +26,7 @@ python-check:
 	$(PYTHON) -B -c 'import sys; assert (3, 13, 18) <= sys.version_info[:3] < (3, 14)'
 	$(PYTHON) -m ruff format --check $(PY_PATHS)
 	$(PYTHON) -m ruff check $(PY_PATHS)
-	$(PYTHON) -m mypy src scripts/package.py scripts/pipeline.py scripts/remote_modules.py
+	$(PYTHON) -m mypy src scripts/package.py scripts/pipeline.py scripts/remote_modules.py scripts/secrets_gate.py
 	PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 $(PYTHON) -B -m pytest -q
 
 terraform-fmt:
@@ -63,8 +62,9 @@ terraform-security:
 				$(TRIVY) config --skip-check-update --exit-code 1 --severity HIGH,CRITICAL "$$module"; \
 		done
 
+# RS-003 / ECEL-FND-013: DEFERRED até 28/12/2026, sem executar o scanner afetado; BLOCKED fora do escopo ou do prazo.
 secret-check:
-	$(GITLEAKS) dir --redact --no-banner .
+	$(PYTHON) -B scripts/secrets_gate.py
 
 # ZIP fonte: inspeção e referência de hash. Duas gerações idênticas comprovam a reprodutibilidade.
 package:

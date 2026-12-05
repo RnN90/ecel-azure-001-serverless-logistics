@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Gate secrets alinhado à RS-003 (ECEL-FND-013)
+
+- **Decisão.** O owner autorizou em 05/12/2026 o mesmo tratamento homologado no AWS-001 e no ecel-modules:
+  - `secret-check` executa `scripts/secrets_gate.py`, que retorna DEFERRED sem executar o Gitleaks 8.24.3;
+  - com credenciais cloud no ambiente, ou depois de 28/12/2026, o gate fica BLOCKED (exit 3);
+  - a exceção não tem renovação automática.
+- **Execução.** O bootstrap só verifica a integridade do artefato e não executa o binário. A variável `GITLEAKS` saiu do Makefile, do workflow de qualidade e do README.
+- **Resultado.** DEFERRED não conta como PASS: a conformidade integral é PARCIAL.
+- **Controles compensatórios** conferidos no repositório em 05/12/2026: GitHub Secret Scanning e Push Protection habilitados, mais a revisão humana do diff.
+- **Ocorrências registradas.** O `make release` do workflow `quality-gates.yml` executou `gitleaks dir --redact` no runner do GitHub em 18 execuções, todas sem credenciais cloud e com resultado `no leaks found`:
+  - CI: 47444609641, 47451021371, 47453740084, 47454643409, 47455900071, 47526355996, 47527153380, 47527477784, 47527583714 e 47543398139;
+  - Deploy: 47450736303, 47458537977 e 47527896616;
+  - Cleanup: 47452158340, 47454382304, 47459992623, 47527754304 e 47528838192.
+  
+  As execuções vão de 04/12/2026 23:11Z a 05/12/2026 16:40Z e cobrem os commits do baseline até o primeiro push deste PR. A partir deste commit, nenhum caminho executa o binário.
+
 ### Módulos consumidos do ecel-modules v0.2.0 (Phase 02.1.2)
 
 - **Composição.** O root consome do catálogo, pelo SHA completo do release:
@@ -18,7 +34,12 @@
   O cleanup localiza o Application Insights em `module.monitoring.azurerm_application_insights.this` para reconciliar a regra e o action group gerados.
 - **Aquisição separada da validação.**
   - `make terraform-modules`, ou o passo do CI, executa o `terraform get`.
-  - `scripts/remote_modules.py` confere sem rede cada chamada `module` do HCL: manifest, fonte, SHA do clone, conteúdo das cópias e diretório.
+  - `scripts/remote_modules.py` confere sem rede cada chamada `module` do HCL contra o manifest (sem keys duplicadas nem entradas extras), a fonte, o diretório e a árvore do commit fixado:
+    - clone sem alterações, nem arquivos ignorados;
+    - cópias com exatamente os arquivos não ocultos do commit;
+    - symlinks recusados.
+    
+    A única diferença tolerada é a da aquisição nativa, e `tests/test_remote_modules.py` cobre os casos de recusa. A verificação é a mesma do AWS-001.
   - `terraform-validate` usa `init -get=false`.
   - `terraform-security` analisa o root e cada módulo verificado.
   - Os testes de higiene leem o conteúdo efetivamente consumido.

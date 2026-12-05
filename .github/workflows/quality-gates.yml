@@ -38,7 +38,7 @@ jobs:
         run: |
           env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" LANG=C.UTF-8 \
             make release PYTHON="$TOOLCHAIN/bin/python3.13" UV="$TOOLCHAIN/bin/uv" \
-            TERRAFORM="$TOOLCHAIN/bin/terraform" GITLEAKS="$TOOLCHAIN/bin/gitleaks" \
+            TERRAFORM="$TOOLCHAIN/bin/terraform" \
             ACTIONLINT="$TOOLCHAIN/bin/actionlint" TRIVY="$TOOLCHAIN/bin/trivy"
       - name: Evidence summary
         if: ${{ always() }}

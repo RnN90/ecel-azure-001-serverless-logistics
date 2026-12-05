@@ -795,7 +795,7 @@ def alert_ids(plan: dict[str, Any]) -> tuple[str, str, str]:
     (component,) = [
         item["change"]["before"]["id"]
         for item in plan.get("resource_changes", [])
-        if item["address"] == "azurerm_application_insights.lab"
+        if item["address"] == "module.monitoring.azurerm_application_insights.this"
         and item["change"]["actions"] == ["delete"]
     ] or [""]
     parts = component.split("/")

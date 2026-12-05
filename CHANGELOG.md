@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+### Módulos consumidos do ecel-modules v0.2.0 (Phase 02.1.2)
+
+- **Composição.** O root consome do catálogo, pelo SHA completo do release:
+  - `event-grid-servicebus`, `cosmos-sql-serverless` e `function-app-flex`, antes os módulos locais `event-transport`, `shipment-store` e `flex-app`;
+  - `log-analytics-app-insights` e `apim-consumption-api`, antes recursos do root.
+- **Código local removido.** `terraform/modules` foi removido, assim como os runs de contrato dos módulos em `consumer_access` e `deadletter_scope`. Esses runs migraram para o catálogo sem alteração de asserts. Fica no LAB o run de composição `lab_plans_without_runner_ip`.
+- **Endereços.** `module.ingestion` e `module.consumer` não mudam. Os demais seguem `moved.tf`:
+  - APIM, API, operação, policy e `terraform_data.cycle` → `module.api.*`;
+  - workspace e Application Insights → `module.monitoring.*`;
+  - fila e subscription → `.this`;
+  - database e container → `.this`;
+  - role de escrita → `.writer`.
+  
+  O cleanup localiza o Application Insights em `module.monitoring.azurerm_application_insights.this` para reconciliar a regra e o action group gerados.
+- **Aquisição separada da validação.**
+  - `make terraform-modules`, ou o passo do CI, executa o `terraform get`.
+  - `scripts/remote_modules.py` confere sem rede cada chamada `module` do HCL: manifest, fonte, SHA do clone, conteúdo das cópias e diretório.
+  - `terraform-validate` usa `init -get=false`.
+  - `terraform-security` analisa o root e cada módulo verificado.
+  - Os testes de higiene leem o conteúdo efetivamente consumido.
+- **Controles preservados** no conteúdo consumido e conferidos pelos testes:
+  - serialização policy → operação do APIM (412);
+  - nome do APIM por ciclo, sem purge;
+  - `disable_generated_rule = false`;
+  - AzAPI restrito aos sites Flex, com a única exceção de `ignore_changes`;
+  - exceção AVD-AZU-0010 única e com expiração;
+  - subscription criada após as duas role assignments.
+
 ### Cleanup: inventário do RG distingue índice ARM de recurso existente
 
 - O cleanup 47459992623 aplicou o destroy (44 destruídos) e recusou em seguida: "outros recursos no RG do LAB". Nenhuma escrita no RG além do Terraform e do Azure Smart Alerts (regra e action group gerados), e nenhuma operação iniciada após a recusa. A exclusão assíncrona do Cosmos DB (`Accepted` 01:18:01Z) só ficou `Succeeded` no ARM às 01:26:27Z, 16 s depois do `az resource list`. O índice listou recurso que o Terraform já destruíra.

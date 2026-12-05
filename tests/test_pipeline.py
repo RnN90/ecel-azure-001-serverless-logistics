@@ -257,13 +257,15 @@ def test_summarize_refuses_out_of_kind_plans() -> None:
 
 
 def test_summarize_refusal_names_blocked_addresses_and_reason() -> None:
-    tainted = change("azurerm_application_insights.lab", ["delete", "create"])
+    tainted = change(
+        "module.monitoring.azurerm_application_insights.this", ["delete", "create"]
+    )
     tainted["action_reason"] = "replace_because_tainted"
     with pytest.raises(pipeline.Refused) as error:
         pipeline.summarize({"resource_changes": [tainted]}, "apply")
     message = str(error.value)
     assert (
-        "azurerm_application_insights.lab (delete, create; replace_because_tainted)"
+        "module.monitoring.azurerm_application_insights.this (delete, create; replace_because_tainted)"
         in message
     )
     assert "<uuid>" not in message and SUBSCRIPTION not in message
@@ -564,7 +566,7 @@ def _destroy_plan(component: str = COMPONENT) -> dict[str, Any]:
     return {
         "resource_changes": [
             {
-                "address": "azurerm_application_insights.lab",
+                "address": "module.monitoring.azurerm_application_insights.this",
                 "change": {"actions": ["delete"], "before": {"id": component}},
             }
         ]

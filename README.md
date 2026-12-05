@@ -60,12 +60,13 @@ As certificações-alvo ainda não foram definidas. Esta tabela não afirma cobe
 
 ```sh
 python3 -B scripts/bootstrap_ci.py "$TOOLCHAIN"   # diretório novo
+make terraform-modules TERRAFORM="$TOOLCHAIN/bin/terraform"   # única etapa com rede: módulos do catálogo por SHA
 make release PYTHON="$TOOLCHAIN/bin/python3.13" UV="$TOOLCHAIN/bin/uv" \
   TERRAFORM="$TOOLCHAIN/bin/terraform" GITLEAKS="$TOOLCHAIN/bin/gitleaks" \
   ACTIONLINT="$TOOLCHAIN/bin/actionlint"
 ```
 
-Com um mirror local do provider correspondente ao lock, informe `PROVIDER_MIRROR=<diretório>`. Sem ele, o `init` usa o registry e verifica os hashes do `.terraform.lock.hcl`. O Terraform usa `init -backend=false -lockfile=readonly` e `validate`, sem credenciais.
+Os módulos vêm do catálogo [ecel-modules](https://github.com/RnN90/ecel-modules) v0.2.0, fixados pelo SHA completo do commit do release. `make terraform-modules` os adquire com `terraform get`. Os gates seguintes (`scripts/remote_modules.py`) conferem cada chamada `module` do HCL contra o manifest da aquisição, o SHA do clone e o conteúdo de cada cópia, e recusam módulos ausentes, divergentes ou alterados. Com um mirror local do provider correspondente ao lock, informe `PROVIDER_MIRROR=<diretório>`. Sem ele, o `init` usa o registry e verifica os hashes do `.terraform.lock.hcl`. O Terraform usa `init -backend=false -lockfile=readonly -get=false` e `validate`, sem credenciais. O Trivy analisa o root, com os módulos resolvidos pelo manifest, e cada módulo verificado.
 
 `requirements.in` fixa as dependências diretas de cada Function. `requirements.lock` fixa a árvore transitiva com hashes, somente wheels, para Linux x86_64 e CPython 3.13. Para revisar uma atualização de dependência:
 

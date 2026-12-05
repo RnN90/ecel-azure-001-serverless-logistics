@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Deploy com a mesma interface do AWS-001
+
+- `deploy.yml` sem inputs: saem `onedeploy_bootstrap` e `diagnose`. O primeiro deployment usa o mesmo fluxo dos seguintes, sem evidência manual de publicação.
+- Sai o `onedeploy-gate` e a variável `ONEDEPLOY_ROUTE_ACCEPTANCE_SHA256`: o gate só conferia o formato de um hash. A rota homologada (ADR-003, AZ-CD-04) continua verificada em toda publicação, fail-closed.
+- O diagnóstico do no-op (plan sem refresh) e as sondas de aceite após falha do no-op passam a rodar no fluxo normal.
+
 ### No-op do LAB sem drift de siteConfig
 
 - O GET de `Microsoft.Web/sites` devolve `siteConfig` com campos `null`, e o AzAPI 2.14.0 não ignora nulos. Resultado: update permanente nos dois sites e na API do APIM, e o no-op do acceptance recusava (deploy 47399165459).

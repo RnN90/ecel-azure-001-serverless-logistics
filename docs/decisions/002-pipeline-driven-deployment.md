@@ -87,6 +87,8 @@ Bloqueio de rede, recurso inexistente ou erro não classificado ficam INCONCLUSI
 
 A variável `ONEDEPLOY_ROUTE_ACCEPTANCE_SHA256` registra o hash da evidência de homologação da rota de publicação. O gate roda depois do apply de infraestrutura, porque a rota só pode ser testada com a infraestrutura criada. Sem a evidência, a publicação só ocorre no bootstrap controlado (input `onedeploy_bootstrap`), que gera essa evidência. A aprovação humana do `lab-deploy` continua antes do apply.
 
+> Atualização (05/12/2026): o gate e a variável foram retirados; a rota é verificada em toda publicação. Ver [ADR-003](003-deployment-integration.md#deploy-sem-inputs-e-sem-gate-de-rota-05122026).
+
 ## Gates antes do primeiro dispatch
 
 | Gate | Comportamento atual |

@@ -85,25 +85,6 @@ def test_identity_requires_exact_managed_identity_tenant_and_subscription() -> N
             pipeline.identity(bad_token, bad_account, role, EXPECTED)
 
 
-def test_onedeploy_bootstrap_only_while_route_has_no_evidence() -> None:
-    assert pipeline.onedeploy_gate({}, bootstrap=True).startswith("BOOTSTRAP")
-    for value in ("b" * 64, "pending"):
-        with pytest.raises(pipeline.Refused, match="já tem evidência"):
-            pipeline.onedeploy_gate(
-                {"ONEDEPLOY_ROUTE_ACCEPTANCE_SHA256": value}, bootstrap=True
-            )
-
-
-def test_onedeploy_gate_is_fail_closed_until_route_is_accepted() -> None:
-    with pytest.raises(pipeline.Refused, match="ONEDEPLOY-ROUTE"):
-        pipeline.onedeploy_gate({})
-    with pytest.raises(pipeline.Refused):
-        pipeline.onedeploy_gate({"ONEDEPLOY_ROUTE_ACCEPTANCE_SHA256": "pending"})
-    assert pipeline.onedeploy_gate(
-        {"ONEDEPLOY_ROUTE_ACCEPTANCE_SHA256": "b" * 64}
-    ).startswith("PASS")
-
-
 def test_preflight_inputs_requires_platform_and_capacity_not_route() -> None:
     environ = {
         "LAB_SUBSCRIPTION_ID": SUBSCRIPTION,
@@ -445,10 +426,13 @@ def test_tfvars_requires_every_input_and_is_private(tmp_path: Path) -> None:
         )
 
 
-def test_main_returns_3_on_refusal(capsys: pytest.CaptureFixture[str]) -> None:
-    assert pipeline.main(["onedeploy-gate"]) == 3
-    assert "ONEDEPLOY-ROUTE" in capsys.readouterr().err
-    assert pipeline.main(["onedeploy-gate", "--bootstrap"]) == 0
+def test_main_returns_3_on_refusal(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("LAB_SUBSCRIPTION_ID", "WORKLOAD_SUBNET_ID"):
+        monkeypatch.delenv(name, raising=False)
+    assert pipeline.main(["preflight-inputs", "--kind", "apply"]) == 3
+    assert "entradas ausentes" in capsys.readouterr().err
 
 
 HOST = {

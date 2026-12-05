@@ -85,3 +85,33 @@ def _terraform_sources() -> str:
     return "\n".join(
         line for line in lines if not line.lstrip().startswith(("#", "//"))
     )
+
+
+def test_deploy_has_the_same_interface_on_first_and_later_runs() -> None:
+    """Deploy sem inputs (mesma interface do AWS-001); a publicação verifica a rota em toda execução."""
+    text = (ROOT / ".github/workflows/deploy.yml").read_text()
+    trigger = text.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+    code = [
+        line
+        for line in trigger.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    assert code == ["  workflow_dispatch:"]
+    assert "inputs." not in text and "vars." not in text.replace("tfvars.", "")
+    for gone in (
+        "onedeploy-gate",
+        "ONEDEPLOY_ROUTE_ACCEPTANCE_SHA256",
+        "onedeploy_bootstrap",
+        "--bootstrap",
+        "diagnose",
+    ):
+        assert gone not in text, gone
+    publish = text.split("Pacotes release via OneDeploy ARM", 1)[1].split(
+        "\n      - name:", 1
+    )[0]
+    for check in (
+        "pipeline.py access-check",
+        'scm" == false && "$ftp" == false',
+        "scripts/onedeploy.py publish",
+    ):
+        assert check in publish, check

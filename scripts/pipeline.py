@@ -180,28 +180,6 @@ def identity(
     return f"PASS: {IDENTITIES[role]}"
 
 
-def onedeploy_gate(environ: dict[str, str], bootstrap: bool = False) -> str:
-    """Gate da publicação dos pacotes, avaliado depois do apply de infraestrutura.
-
-    Publicação regular exige a rota homologada. O bootstrap controlado (input explícito do dispatch)
-    só vale enquanto a rota não tem evidência: é a execução que produz essa evidência (AZ-CD-04).
-    """
-    value = environ.get("ONEDEPLOY_ROUTE_ACCEPTANCE_SHA256", "")
-    accepted = bool(SHA256.match(value))
-    if bootstrap and value:
-        raise Refused(
-            "bootstrap ONEDEPLOY-ROUTE recusado: a rota já tem evidência registrada"
-        )
-    if bootstrap:
-        return "BOOTSTRAP: publicação controlada que produz a evidência da rota"
-    if not accepted:
-        raise Refused(
-            "gate ONEDEPLOY-ROUTE pendente: sem rota homologada para publicar"
-            " (use o bootstrap controlado do AZ-CD-04)"
-        )
-    return "PASS: rota OneDeploy homologada " + value
-
-
 HOST_STORAGE = {
     "AzureWebJobsStorage__accountName",
     "AzureWebJobsStorage__credential",
@@ -900,8 +878,6 @@ def main(argv: list[str] | None = None) -> int:
     access.add_argument("--web", type=Path, required=True)
     access.add_argument("--settings", type=Path, required=True)
     access.add_argument("--expected", type=Path, required=True)
-    gate = sub.add_parser("onedeploy-gate")
-    gate.add_argument("--bootstrap", action="store_true")
     inputs = sub.add_parser("preflight-inputs")
     inputs.add_argument("--kind", choices=KINDS, required=True)
     cloud = sub.add_parser("preflight-cloud")
@@ -962,8 +938,6 @@ def main(argv: list[str] | None = None) -> int:
                     json.loads(args.expected.read_text())[args.app],
                 )
             )
-        elif args.command == "onedeploy-gate":
-            print(onedeploy_gate(environ, args.bootstrap))
         elif args.command == "preflight-inputs":
             print(json.dumps(preflight_inputs(args.kind, environ)))
         elif args.command == "preflight-cloud":

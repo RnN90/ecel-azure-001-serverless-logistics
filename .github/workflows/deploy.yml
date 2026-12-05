@@ -7,23 +7,13 @@
 # - Logs públicos recebem somente metadados do plan, com valores omitidos e escopos RBAC mascarados.
 # - Concurrency compartilhada com o cleanup.yml; um apply em andamento nunca é cancelado.
 # - Fail-closed: sem evidências de plataforma/capacidade ou sem alcance ao storage da Federation, o workflow para
-#   antes de qualquer criação. A rota de publicação só existe depois do apply de infraestrutura: a publicação
-#   regular exige ONEDEPLOY_ROUTE_ACCEPTANCE_SHA256; sem ela, só o bootstrap controlado (input explícito) publica,
-#   e produz a evidência da rota (ADR-003, AZ-CD-04).
+#   antes de qualquer criação. A publicação usa a rota OneDeploy homologada (ADR-003, AZ-CD-04) e é verificada em
+#   toda execução, inclusive na primeira: pacote idêntico ao do bundle aprovado, SAS de escopo restrito, sondas
+#   da origem, acesso do site, autenticação básica desabilitada, estado final do OneDeploy e indexação.
+# - Sem inputs: o primeiro deployment e os seguintes usam o mesmo fluxo. O diagnóstico faz parte do aceite.
 name: Deploy
 on:
   workflow_dispatch:
-    inputs:
-      onedeploy_bootstrap:
-        description: Bootstrap controlado da rota de publicação (AZ-CD-04). Só aceito sem evidência de rota registrada.
-        required: false
-        type: boolean
-        default: false
-      diagnose:
-        description: Diagnosticar o LAB existente com ci-plan (Terraform plan e sondas de aceite).
-        required: false
-        type: boolean
-        default: false
 # Todos os jobs rodam em runners GitHub-hosted efêmeros. A fronteira de
 # credencial é o environment restrito à main, com subject OIDC imutável e aprovação humana. Não há runner
 # próprio, IP de egress fixo nem publicação pela rede do SCM.
@@ -49,7 +39,6 @@ jobs:
 
   plan:
     needs: quality
-    if: ${{ !inputs.diagnose }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     environment: lab-plan
@@ -63,13 +52,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Preflight de plataforma, capacidade e rota OneDeploy
+      - name: Preflight de plataforma e capacidade
         env:
           LAB_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
           WORKLOAD_SUBNET_ID: ${{ secrets.WORKLOAD_SUBNET_ID }}
           PLATFORM_ACCEPTANCE_SHA256: ${{ secrets.PLATFORM_ACCEPTANCE_SHA256 }}
           CAPACITY_ACCEPTANCE_SHA256: ${{ secrets.CAPACITY_ACCEPTANCE_SHA256 }}
-          ONEDEPLOY_ROUTE_ACCEPTANCE_SHA256: ${{ vars.ONEDEPLOY_ROUTE_ACCEPTANCE_SHA256 }}
         run: python3 -B scripts/pipeline.py preflight-inputs --kind apply | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Pacotes de release (wheels verificadas por hash)
         run: |
@@ -195,15 +183,11 @@ jobs:
           grep -E '^Apply complete!' "$ECEL_WORK/apply.log" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Pacotes release via OneDeploy ARM (User Delegation SAS, sem remote build)
         env:
-          ONEDEPLOY_ROUTE_ACCEPTANCE_SHA256: ${{ vars.ONEDEPLOY_ROUTE_ACCEPTANCE_SHA256 }}
-          BOOTSTRAP: ${{ inputs.onedeploy_bootstrap }}
           TF_STATE_ACCOUNT: ${{ secrets.TF_STATE_ACCOUNT }}
           CI_PRINCIPAL_ID: ${{ secrets.AZURE_PRINCIPAL_ID }}
           LAB_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         run: |
-          # Gate depois do apply: publicação regular exige a rota homologada; o bootstrap só sem evidência registrada.
-          gate=(onedeploy-gate); [[ "$BOOTSTRAP" == true ]] && gate+=(--bootstrap)
-          python3 -B scripts/pipeline.py "${gate[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          # Mesma publicação no primeiro deployment e nos seguintes: cada verificação abaixo é fail-closed.
           terraform -chdir="$LAB_DIR" output -json function_names > "$ECEL_WORK/functions.json"
           terraform -chdir="$LAB_DIR" output -json host_storage > "$ECEL_WORK/host-storage.json"
           evidence="$ECEL_WORK/onedeploy-route.jsonl"; : > "$evidence"
@@ -240,8 +224,7 @@ jobs:
           rm -rf "$ECEL_WORK/bundle" "$ECEL_WORK/bundle.tar"
 
   acceptance:
-    needs: [quality, apply]
-    if: ${{ !cancelled() && needs.quality.result == 'success' && (inputs.diagnose || needs.apply.result == 'success') }}
+    needs: apply
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     environment: lab-plan
@@ -263,7 +246,6 @@ jobs:
       - name: No-op plan e inventário
         id: noop
         env:
-          DIAGNOSE: ${{ inputs.diagnose }}
           LAB_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           LAB_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
           WORKLOAD_SUBNET_ID: ${{ secrets.WORKLOAD_SUBNET_ID }}
@@ -302,7 +284,8 @@ jobs:
           }
           live=0
           report live || live=$?
-          if [[ "$DIAGNOSE" == true && "$live" == 2 ]]; then
+          # Diagnóstico do no-op no fluxo normal: com mudanças, compara também sem refresh.
+          if [[ "$live" == 2 ]]; then
             state=0
             report state -refresh=false || state=$?
             case "$state" in
@@ -317,7 +300,8 @@ jobs:
           terraform -chdir="$LAB_DIR" show -json | python3 -B scripts/pipeline.py inventory > "$ECEL_WORK/inventory.json"
           { echo '### Inventário'; echo '```json'; cat "$ECEL_WORK/inventory.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Sondas de aceite
-        if: ${{ !cancelled() && (steps.noop.outcome == 'success' || (inputs.diagnose && steps.noop.outcome == 'failure')) }}
+        # As sondas também rodam quando o no-op reprova, para localizar a causa na mesma execução.
+        if: ${{ !cancelled() && (steps.noop.outcome == 'success' || steps.noop.outcome == 'failure') }}
         run: |
           terraform -chdir="$LAB_DIR" output -json function_names > "$ECEL_WORK/functions.json"
           terraform -chdir="$LAB_DIR" output -raw shipment_api > "$ECEL_WORK/api.url"

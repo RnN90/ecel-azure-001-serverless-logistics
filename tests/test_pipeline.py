@@ -2,6 +2,7 @@
 
 import base64
 import json
+import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -704,3 +705,158 @@ def test_generated_alerts_refusal_is_sanitized() -> None:
     message = str(refused.value)
     assert "Microsoft.Web/sites/slots/<uuid>" in message
     assert "/subscriptions/" not in message and "resourceGroups" not in message
+
+
+def _az_error(code: str) -> tuple[int, str, str]:
+    """Formato real do az CLI 2.93 para erros ARM (stderr)."""
+    return (
+        3 if code.endswith("NotFound") else 1,
+        "",
+        (
+            f"ERROR: ({code}) The Resource '{SUB}/x' was not found or the client "
+            f"'00000000-0000-0000-0000-00000000abcd' has no access.\nCode: {code}\nMessage: secret detail\n"
+        ),
+    )
+
+
+NOT_FOUND = _az_error("ResourceNotFound")
+
+
+def _runner(responses: dict[str, tuple[int, str, str]]) -> Any:
+    calls: list[str] = []
+
+    def run(command: list[str], **_: Any) -> Any:
+        assert command[:4] == ["az", "resource", "show", "--ids"]
+        calls.append(command[4])
+        code, out, err = responses[command[4].lower()]
+        return subprocess.CompletedProcess(command, code, out, err)
+
+    run.calls = calls  # type: ignore[attr-defined]
+    return run
+
+
+def _body(
+    resource_id: str, extra: dict[str, Any] | None = None
+) -> tuple[int, str, str]:
+    return 0, json.dumps({"id": resource_id, **(extra or {})}), ""
+
+
+def test_read_resource_classifies_only_azure_not_found_codes() -> None:
+    item = f"{LAB_RG}/providers/Microsoft.DocumentDB/databaseAccounts/ecelaz001-x-db"
+    assert pipeline.read_resource(item, _runner({item.lower(): NOT_FOUND})) is None
+    assert (
+        pipeline.read_resource(item, _runner({item.lower(): _az_error("NotFound")}))
+        is None
+    )
+    assert pipeline.read_resource(item, _runner({item.lower(): _body(item)})) == {
+        "id": item
+    }
+    refusals = {
+        "AuthorizationFailed": _az_error("AuthorizationFailed"),
+        "ResourceGroupNotFound": _az_error("ResourceGroupNotFound"),
+        "TooManyRequests": _az_error("TooManyRequests"),
+        "sem código": (1, "", "ERROR: connection reset by peer"),
+        # "not found" no texto não basta: vale só o código.
+        "sem código ": (
+            1,
+            "",
+            "ERROR: resource not found (ResourceNotFound mentioned in text)",
+        ),
+        "AuthorizationFailed,ResourceNotFound": (
+            1,
+            "",
+            "ERROR: (ResourceNotFound) x\nCode: AuthorizationFailed\n",
+        ),
+    }
+    for code, response in refusals.items():
+        with pytest.raises(pipeline.Refused) as refused:
+            pipeline.read_resource(item, _runner({item.lower(): response}))
+        message = str(refused.value)
+        assert f"código {code.strip()})" in message
+        assert "Microsoft.DocumentDB/databaseAccounts/ecelaz001-x-db" in message
+        # stderr do az nunca é publicado: sem assinatura, principal nem detalhe.
+        for leaked in ("/subscriptions/", "abcd", "secret detail", "client"):
+            assert leaked not in message
+
+
+def test_read_resource_refuses_invalid_responses() -> None:
+    item = f"{LAB_RG}/providers/Microsoft.Storage/storageAccounts/x"
+    for response in (
+        (0, "not json", ""),
+        (0, "[]", ""),
+        (0, "", ""),
+        _body(f"{LAB_RG}/providers/Microsoft.Storage/storageAccounts/other"),
+    ):
+        with pytest.raises(pipeline.Refused, match="resposta inválida"):
+            pipeline.read_resource(item, _runner({item.lower(): response}))
+
+
+def test_alerts_inventory_matches_expected_ids_exactly() -> None:
+    plan = _destroy_plan()
+    found = _found()
+    rule_body = (0, json.dumps(found["rule"]), "")
+    group_body = (0, json.dumps(found["group"]), "")
+    cosmos = f"{LAB_RG}/providers/Microsoft.DocumentDB/databaseAccounts/ecelaz001-x-db"
+    run = _runner(
+        {RULE.lower(): rule_body, GROUP.lower(): group_body, cosmos.lower(): NOT_FOUND}
+    )
+    assert pipeline.alerts_inventory(plan, [RULE, GROUP, cosmos], run) == (
+        found,
+        [cosmos],
+    )
+    # Outra regra do mesmo tipo não ocupa o lugar da esperada.
+    decoy = f"{LAB_RG}/providers/Microsoft.AlertsManagement/smartDetectorAlertRules/Failure Anomalies - other"
+    run = _runner({decoy.lower(): _body(decoy), GROUP.lower(): group_body})
+    inventory = pipeline.alerts_inventory(plan, [decoy, GROUP], run)
+    assert inventory[0]["rule"] is None
+    with pytest.raises(pipeline.Refused, match="fora do destroy plan"):
+        pipeline.generated_alerts(plan, [decoy, GROUP], *inventory)
+    with pytest.raises(pipeline.Refused, match="duplicados"):
+        pipeline.alerts_inventory(plan, [RULE, RULE.lower()], run)
+
+
+def test_confirm_removed_reads_expected_ids_directly() -> None:
+    plan = _destroy_plan()
+    cosmos = f"{LAB_RG}/providers/Microsoft.DocumentDB/databaseAccounts/ecelaz001-x-db"
+    gone = {
+        RULE.lower(): NOT_FOUND,
+        GROUP.lower(): NOT_FOUND,
+        cosmos.lower(): NOT_FOUND,
+    }
+    run = _runner(gone)
+    # Ausentes da listagem ainda assim são lidos diretamente.
+    pipeline.confirm_removed(plan, [], run)
+    assert run.calls == [RULE, GROUP]
+    # Índice desatualizado com IDs já inexistentes: aceito só para IDs do destroy plan.
+    with pytest.raises(pipeline.Refused, match="fora do destroy plan"):
+        pipeline.confirm_removed(plan, [RULE.lower(), cosmos], _runner(gone))
+    destroyed = _destroy_plan()
+    destroyed["resource_changes"].append(
+        {
+            "address": "azurerm_cosmosdb_account.lab",
+            "change": {"actions": ["delete"], "before": {"id": cosmos}},
+        }
+    )
+    pipeline.confirm_removed(destroyed, [RULE.lower(), cosmos], _runner(gone))
+    # Não listado, mas a leitura direta ainda encontra: recusa.
+    with pytest.raises(pipeline.Refused, match="ainda existem.*actionGroups"):
+        pipeline.confirm_removed(
+            plan, [], _runner(gone | {GROUP.lower(): _body(GROUP)})
+        )
+    # Resposta inválida ou erro de autorização nunca vale como inexistência.
+    for response in ((0, "", ""), _az_error("AuthorizationFailed")):
+        with pytest.raises(pipeline.Refused, match="leitura direta"):
+            pipeline.confirm_removed(plan, [], _runner(gone | {RULE.lower(): response}))
+
+
+def test_confirm_absent_cli(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    responses = {
+        RULE.lower(): NOT_FOUND,
+        GROUP.lower(): _az_error("AuthorizationFailed"),
+    }
+    monkeypatch.setattr(pipeline.subprocess, "run", _runner(responses))
+    assert pipeline.main(["confirm-absent", "--id", RULE]) == 0
+    assert pipeline.main(["confirm-absent", "--id", GROUP]) == 3
+    assert "código AuthorizationFailed" in capsys.readouterr().err

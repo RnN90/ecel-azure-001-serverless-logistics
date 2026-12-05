@@ -157,30 +157,46 @@ jobs:
           # Regra Failure Anomalies e action group criados pelo Azure, não pelo Terraform (disable_generated_rule
           # = false). IDs derivados do Application Insights deste destroy plan; outro recurso no RG, escopo,
           # referência ou receivers divergentes recusam sem excluir nada. Regra antes do action group.
+          # O az resource list é um índice do ARM e pode listar por instantes recursos já destruídos: cada ID listado
+          # é lido diretamente uma vez (sem retry); NotFound só é aceito para IDs do destroy plan aprovado (pipeline.py).
           terraform -chdir="$LAB_DIR" show -json "$ECEL_WORK/bundle/tfplan" > "$ECEL_WORK/destroy.json"
-          az resource list --resource-group "$LAB_GROUP" --query '[].id' --output json --only-show-errors > "$ECEL_WORK/rg.json"
-          python3 - "$ECEL_WORK" <<'PY'
+          inventory() {
+            az resource list --resource-group "$LAB_GROUP" --query '[].id' --output json --only-show-errors > "$ECEL_WORK/rg.json"
+            python3 - "$ECEL_WORK" <<'PY'
           import json, subprocess, sys
           from pathlib import Path
           work = Path(sys.argv[1])
-          ids = {item.lower(): item for item in json.loads((work / "rg.json").read_text())}
-          for name, kind in (("rule", "smartdetectoralertrules"), ("group", "actiongroups")):
-              found = [item for key, item in ids.items() if f"/{kind}/" in key]
-              body = subprocess.run(["az", "resource", "show", "--ids", found[0], "--output", "json", "--only-show-errors"],
-                                    check=True, capture_output=True, text=True).stdout if len(found) == 1 else ""
-              (work / f"{name}.json").write_text(body)
+          bodies, absent = {"rule": [], "group": []}, []
+          for item in json.loads((work / "rg.json").read_text()):
+              read = subprocess.run(["az", "resource", "show", "--ids", item, "--output", "json", "--only-show-errors"],
+                                    capture_output=True, text=True)
+              if read.returncode == 0:
+                  for name, kind in (("rule", "/smartdetectoralertrules/"), ("group", "/actiongroups/")):
+                      if kind in item.lower():
+                          bodies[name].append(read.stdout)
+              elif "ResourceNotFound" in read.stderr or "(NotFound)" in read.stderr:
+                  absent.append(item)
+              else:
+                  sys.exit(f"leitura direta falhou ({read.returncode}): {read.stderr.strip()[:300]}")
+          for name, found in bodies.items():
+              (work / f"{name}.json").write_text(found[0] if len(found) == 1 else "")
+          (work / "absent.json").write_text(json.dumps(absent))
           PY
-          python3 -B scripts/pipeline.py generated-alerts --plan "$ECEL_WORK/destroy.json" --resources "$ECEL_WORK/rg.json" \
-            --rule "$ECEL_WORK/rule.json" --group "$ECEL_WORK/group.json" > "$ECEL_WORK/targets.txt"
+            python3 -B scripts/pipeline.py generated-alerts --plan "$ECEL_WORK/destroy.json" --resources "$ECEL_WORK/rg.json" \
+              --rule "$ECEL_WORK/rule.json" --group "$ECEL_WORK/group.json" --absent "$ECEL_WORK/absent.json"
+          }
+          inventory > "$ECEL_WORK/targets.txt"
           while IFS= read -r target; do
             # NotFound é idempotente: falha só se o recurso continuar existindo.
             az resource delete --ids "$target" --only-show-errors --output none \
               || [[ $(az resource list --resource-group "$LAB_GROUP" --query "length([?id=='$target'])" --output tsv --only-show-errors) == 0 ]]
             echo "removido: ${target##*/providers/}" | tee -a "$GITHUB_STEP_SUMMARY"
           done < "$ECEL_WORK/targets.txt"
-          left=$(az resource list --resource-group "$LAB_GROUP" --query 'length(@)' --output tsv --only-show-errors)
-          rm -f "$ECEL_WORK"/{destroy,rg,rule,group}.json "$ECEL_WORK/targets.txt"
-          [[ "$left" == 0 ]] || { echo "RG do LAB com $left recurso(s) após o destroy" >&2; exit 3; }
+          # Verificação final com o mesmo critério: nenhum alvo nem recurso existente restante no RG do LAB.
+          inventory > "$ECEL_WORK/left.txt"
+          left=$(wc -l < "$ECEL_WORK/left.txt")
+          rm -f "$ECEL_WORK"/{destroy,rg,rule,group,absent}.json "$ECEL_WORK"/{targets,left}.txt
+          [[ "$left" == 0 ]] || { echo "RG do LAB com $left alerta(s) gerado(s) após a remoção" >&2; exit 3; }
       - name: Encerrar uso do bundle
         if: ${{ always() }}
         run: |

@@ -780,8 +780,19 @@ SMART_ROLES = {
 }
 
 
+def described(resource_id: str) -> str:
+    """Tipo e nome de um ID ARM para diagnóstico, sem assinatura nem UUIDs."""
+    _, _, provider = resource_id.partition("/providers/")
+    parts = provider.split("/")
+    kind = "/".join([parts[0], *parts[1::2]]) if len(parts) > 2 else "?"
+    return f"{kind}/{masked(parts[-1]) if len(parts) > 2 else '?'}"
+
+
 def generated_alerts(
-    plan: dict[str, Any], resources: list[str], found: dict[str, Any]
+    plan: dict[str, Any],
+    resources: list[str],
+    found: dict[str, Any],
+    absent: list[str] | tuple[str, ...] = (),
 ) -> list[str]:
     """Regra Failure Anomalies e action group que o Azure cria fora do state, removidos depois do destroy.
 
@@ -791,6 +802,11 @@ def generated_alerts(
     Limitação: a ci-deploy não enxerga referências ao action group fora do RG do LAB; por isso estes recursos são
     exclusivos do LAB e não podem ter consumidores externos. Retorna os IDs a
     excluir, regra antes do action group; os ausentes (NotFound) ficam de fora.
+
+    O `az resource list` é um índice do ARM: logo após o destroy ainda pode listar recursos cuja exclusão
+    assíncrona o Terraform já concluiu (Cleanup 47459992623: Cosmos DB `Succeeded` no ARM 16 s depois do
+    inventário). Só é desconsiderado o ID que está entre as exclusões do destroy plan aprovado E que a leitura
+    direta (`absent`, NotFound em `az resource show`) comprova inexistente. Qualquer outro recusa, com tipo e nome.
     """
     (component,) = [
         item["change"]["before"]["id"]
@@ -807,9 +823,21 @@ def generated_alerts(
     rule_id = f"{group}/providers/Microsoft.AlertsManagement/smartDetectorAlertRules/Failure Anomalies - {parts[8]}"
     group_id = f"{group}/providers/Microsoft.Insights/actionGroups/{SMART_GROUP}"
     expected = {rule_id.lower(), group_id.lower()}
-    if any(item.lower() not in expected for item in resources):
+    destroyed = {
+        str((item["change"].get("before") or {}).get("id", "")).lower()
+        for item in plan.get("resource_changes", [])
+        if item["change"]["actions"] == ["delete"]
+    }
+    gone = {item.lower() for item in absent} & destroyed
+    unexpected = sorted(
+        f"{described(item)} ({'ainda existe após o destroy' if item.lower() in destroyed else 'fora do destroy plan'})"
+        for item in resources
+        if item.lower() not in expected and item.lower() not in gone
+    )
+    if unexpected:
         raise Refused(
-            "alertas gerados: outros recursos no RG do LAB (reconciliação humana)"
+            f"alertas gerados: {len(unexpected)} outro(s) recurso(s) no RG do LAB (reconciliação humana): "
+            + "; ".join(unexpected)
         )
     targets = []
     rule = found.get("rule")
@@ -905,6 +933,7 @@ def main(argv: list[str] | None = None) -> int:
     alerts.add_argument("--resources", type=Path, required=True)
     alerts.add_argument("--rule", type=Path, required=True)
     alerts.add_argument("--group", type=Path, required=True)
+    alerts.add_argument("--absent", type=Path, required=True)
     args = parser.parse_args(argv)
     environ, now = dict(os.environ), datetime.now(UTC)
     try:
@@ -994,6 +1023,7 @@ def main(argv: list[str] | None = None) -> int:
                 json.loads(args.plan.read_text()),
                 json.loads(args.resources.read_text()),
                 found,
+                json.loads(args.absent.read_text()),
             ):
                 print(target)
         elif args.command == "residuals":

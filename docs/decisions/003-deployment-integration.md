@@ -368,6 +368,7 @@ As seções acima são o registro histórico. A Approved Execution Window també
 - Exige da Provisioner só `smartDetectorAlertRules/delete` e `actionGroups/delete` (leituras já cobertas por `*/read`).
 - Correspondência exata quando presentes: a regra referencia exatamente o action group gerado (lista vazia ou adicional recusa), e o action group tem exatamente os receivers Monitoring Contributor e Monitoring Reader, sem outros receivers nem tags.
 - **Limitação:** a identidade do cleanup (ci-deploy, só no RG do LAB) **não consegue verificar** referências ao action group feitas de fora do RG. O mecanismo não comprova ausência de referências externas, e o escopo RBAC não é ampliado para isso.
+- **Índice do ARM (05/12/2026, cleanup 47459992623):** logo após o destroy, `az resource list` pode listar recursos cuja exclusão o Terraform já concluiu. Cada ID listado é lido diretamente uma vez. NotFound só é aceito para IDs entre as exclusões do destroy plan aprovado. Os demais recusam com tipo e nome sanitizados. Sem retry, sem espera e sem allowlist nova.
 - **Regra operacional:** a regra Failure Anomalies e o action group "Application Insights Smart Detection" do LAB são exclusivos do LAB e não podem ter consumidores externos (alertas, regras ou automações de outros escopos).
 
 **Endpoint do APIM por ciclo:** o hostname muda a cada ciclo. Acceptance, documentação, exercícios hands-on e integrações obtêm o endpoint pelo output `shipment_api` (`terraform -chdir=terraform/environments/lab output -raw shipment_api`), nunca por um hostname fixo de um ciclo.

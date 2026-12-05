@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Cleanup: inventário do RG distingue índice ARM de recurso existente
+
+- O cleanup 47459992623 aplicou o destroy (44 destruídos) e recusou em seguida: "outros recursos no RG do LAB". Nenhuma escrita no RG além do Terraform e do Azure Smart Alerts (regra e action group gerados), e nenhuma operação iniciada após a recusa. A exclusão assíncrona do Cosmos DB (`Accepted` 01:18:01Z) só ficou `Succeeded` no ARM às 01:26:27Z, 16 s depois do `az resource list`. O índice listou recurso que o Terraform já destruíra.
+- Um ID listado e não esperado só é desconsiderado se estiver entre as exclusões do destroy plan aprovado **e** a leitura direta (`az resource show`, uma vez, sem retry) devolver NotFound. Qualquer outro recusa e nomeia tipo e nome sanitizados, marcando "ainda existe após o destroy" ou "fora do destroy plan". A verificação final usa o mesmo critério.
+- `disable_generated_rule = true` continua inviável: exige `smartDetectorAlertRules/write` e `/delete`, espera a regra (gerada de 10 a 20 min após o componente) e não trata o action group (ADR-003).
+
 ### Cleanup sem mutações concorrentes na API do APIM
 
 - O cleanup 47452158340 falhou com 412 `PreconditionFailed` ao excluir a policy da API `logistics`. O Activity Log mostra a exclusão da policy em paralelo com a da operação da mesma API; a exclusão da operação concluiu durante a da policy.

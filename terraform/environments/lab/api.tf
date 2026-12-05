@@ -39,6 +39,11 @@ resource "azurerm_api_management_api_operation" "submit" {
   display_name        = "Submit shipment event"
   method              = "POST"
   url_template        = "/shipments/events"
+
+  # O APIM recusa com 412 (PreconditionFailed) mutações concorrentes na mesma API: a policy e a operação
+  # não podem ser criadas ou excluídas em paralelo. A operação só existe depois da policy de segurança
+  # e é excluída antes dela (cleanup 47452158340).
+  depends_on = [azurerm_api_management_api_policy.security]
 }
 
 resource "azurerm_api_management_api_policy" "security" {

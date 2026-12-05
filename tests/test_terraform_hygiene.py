@@ -157,6 +157,20 @@ def test_event_subscription_waits_for_both_delivery_assignments() -> None:
     assert "time_sleep" not in _source(TERRAFORM / "modules/event-transport")
 
 
+def test_api_children_are_serialized_behind_the_security_policy() -> None:
+    """Operação e policy da mesma API nunca em paralelo: a operação depende da policy (sem retries nem esperas)."""
+    text = _source(TERRAFORM / "environments/lab")
+    block = text[
+        text.index('resource "azurerm_api_management_api_operation" "submit"') :
+    ]
+    block = block[: block.index("\n}") + 2]
+    assert "depends_on = [azurerm_api_management_api_policy.security]" in block
+    policy = text[
+        text.index('resource "azurerm_api_management_api_policy" "security"') :
+    ]
+    assert "azurerm_api_management_api_operation" not in policy[: policy.index("\n}")]
+
+
 def test_generated_application_insights_rule_is_not_managed_by_provider() -> None:
     """disable_generated_rule = true exigiria smartDetectorAlertRules/write e /delete à ci-deploy."""
     text = _source(TERRAFORM / "environments/lab")

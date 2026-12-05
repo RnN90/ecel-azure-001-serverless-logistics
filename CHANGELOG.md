@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Cleanup sem mutações concorrentes na API do APIM
+
+- O cleanup 47452158340 falhou com 412 `PreconditionFailed` ao excluir a policy da API `logistics`. O Activity Log mostra a exclusão da policy em paralelo com a da operação da mesma API; a exclusão da operação concluiu durante a da policy.
+- O AzureRM (5.14.0, sem mudança até 5.16.0) exclui a policy sem `If-Match`; não há opção nativa no provider. A correção nativa é ordenar os recursos: `depends_on` da operação para a policy. Na criação, a operação só existe depois da policy de segurança; na exclusão, sai antes dela. Sem retries nem esperas.
+
 ### Deploy com a mesma interface do AWS-001
 
 - `deploy.yml` sem inputs: saem `onedeploy_bootstrap` e `diagnose`. O primeiro deployment usa o mesmo fluxo dos seguintes, sem evidência manual de publicação.

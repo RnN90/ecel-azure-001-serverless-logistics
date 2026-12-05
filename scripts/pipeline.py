@@ -12,10 +12,12 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import urllib.parse
 import urllib.request
 import zipfile
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -788,6 +790,113 @@ def described(resource_id: str) -> str:
     return f"{kind}/{masked(parts[-1]) if len(parts) > 2 else '?'}"
 
 
+def alert_ids(plan: dict[str, Any]) -> tuple[str, str, str]:
+    """Application Insights do destroy plan aprovado e os IDs da regra e do action group que o Azure deriva dele."""
+    (component,) = [
+        item["change"]["before"]["id"]
+        for item in plan.get("resource_changes", [])
+        if item["address"] == "azurerm_application_insights.lab"
+        and item["change"]["actions"] == ["delete"]
+    ] or [""]
+    parts = component.split("/")
+    if len(parts) != 9 or parts[4].lower() != LAB_GROUP.lower():
+        raise Refused(
+            "alertas gerados: Application Insights do LAB ausente do destroy plan"
+        )
+    group = "/".join(parts[:5])
+    return (
+        component,
+        f"{group}/providers/Microsoft.AlertsManagement/smartDetectorAlertRules/Failure Anomalies - {parts[8]}",
+        f"{group}/providers/Microsoft.Insights/actionGroups/{SMART_GROUP}",
+    )
+
+
+# Códigos ARM que comprovam inexistência na leitura direta; qualquer outro (autorização, throttling, 5xx) recusa.
+NOT_FOUND_CODES = {"ResourceNotFound", "NotFound"}
+AZ_ERROR_CODE = re.compile(r"^(?:ERROR: \((\w+)\)|Code: (\w+)$)", re.MULTILINE)
+Runner = Callable[..., "subprocess.CompletedProcess[str]"]
+
+
+def read_resource(resource_id: str, run: Runner | None = None) -> dict[str, Any] | None:
+    """Leitura direta de um ID ARM, uma vez, sem retry: o corpo, ou None somente com código NotFound do Azure.
+
+    Saída do az sem código, com código ambíguo ou diferente de NotFound, ou corpo de outro ID recusa. A mensagem
+    publica só tipo, nome sanitizado, exit e código, nunca o stderr do az.
+    """
+    read = (run or subprocess.run)(
+        [
+            "az",
+            "resource",
+            "show",
+            "--ids",
+            resource_id,
+            "--output",
+            "json",
+            "--only-show-errors",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if read.returncode != 0:
+        codes = {a or b for a, b in AZ_ERROR_CODE.findall(read.stderr or "")}
+        if codes and codes <= NOT_FOUND_CODES:
+            return None
+        code = ",".join(sorted(codes)) if codes else "sem código"
+        raise Refused(
+            f"leitura direta de {described(resource_id)} falhou (exit {read.returncode}, código {code})"
+        )
+    try:
+        body = json.loads(read.stdout)
+    except json.JSONDecodeError:
+        body = None
+    if (
+        not isinstance(body, dict)
+        or str(body.get("id", "")).lower() != resource_id.lower()
+    ):
+        raise Refused(f"leitura direta de {described(resource_id)}: resposta inválida")
+    return body
+
+
+def alerts_inventory(
+    plan: dict[str, Any], resources: list[str], run: Runner | None = None
+) -> tuple[dict[str, Any], list[str]]:
+    """Lê diretamente cada ID listado no RG: corpos da regra e do action group esperados (por ID exato) e ausentes."""
+    _, rule_id, group_id = alert_ids(plan)
+    keys = {rule_id.lower(): "rule", group_id.lower(): "group"}
+    if len({item.lower() for item in resources}) != len(resources):
+        raise Refused("alertas gerados: inventário do RG com IDs duplicados")
+    found: dict[str, Any] = {"rule": None, "group": None}
+    absent = []
+    for item in resources:
+        body = read_resource(item, run)
+        if body is None:
+            absent.append(item)
+        elif item.lower() in keys:
+            found[keys[item.lower()]] = body
+    return found, absent
+
+
+def confirm_removed(
+    plan: dict[str, Any], resources: list[str], run: Runner | None = None
+) -> None:
+    """Reconciliação final: os dois IDs esperados são lidos diretamente e precisam devolver NotFound, listados ou não;
+    o restante do RG segue o mesmo critério da primeira passada."""
+    _, rule_id, group_id = alert_ids(plan)
+    remaining = [
+        described(item)
+        for item in (rule_id, group_id)
+        if read_resource(item, run) is not None
+    ]
+    if remaining:
+        raise Refused(
+            "alertas gerados ainda existem após a remoção: " + "; ".join(remaining)
+        )
+    found, absent = alerts_inventory(plan, resources, run)
+    if generated_alerts(plan, resources, found, absent):
+        raise Refused("alertas gerados: leitura divergente na reconciliação final")
+
+
 def generated_alerts(
     plan: dict[str, Any],
     resources: list[str],
@@ -808,20 +917,7 @@ def generated_alerts(
     inventário). Só é desconsiderado o ID que está entre as exclusões do destroy plan aprovado E que a leitura
     direta (`absent`, NotFound em `az resource show`) comprova inexistente. Qualquer outro recusa, com tipo e nome.
     """
-    (component,) = [
-        item["change"]["before"]["id"]
-        for item in plan.get("resource_changes", [])
-        if item["address"] == "azurerm_application_insights.lab"
-        and item["change"]["actions"] == ["delete"]
-    ] or [""]
-    parts = component.split("/")
-    if len(parts) != 9 or parts[4].lower() != LAB_GROUP.lower():
-        raise Refused(
-            "alertas gerados: Application Insights do LAB ausente do destroy plan"
-        )
-    group = "/".join(parts[:5])
-    rule_id = f"{group}/providers/Microsoft.AlertsManagement/smartDetectorAlertRules/Failure Anomalies - {parts[8]}"
-    group_id = f"{group}/providers/Microsoft.Insights/actionGroups/{SMART_GROUP}"
+    component, rule_id, group_id = alert_ids(plan)
     expected = {rule_id.lower(), group_id.lower()}
     destroyed = {
         str((item["change"].get("before") or {}).get("id", "")).lower()
@@ -931,9 +1027,9 @@ def main(argv: list[str] | None = None) -> int:
     alerts = sub.add_parser("generated-alerts")
     alerts.add_argument("--plan", type=Path, required=True)
     alerts.add_argument("--resources", type=Path, required=True)
-    alerts.add_argument("--rule", type=Path, required=True)
-    alerts.add_argument("--group", type=Path, required=True)
-    alerts.add_argument("--absent", type=Path, required=True)
+    alerts.add_argument("--final", action="store_true")
+    gone = sub.add_parser("confirm-absent")
+    gone.add_argument("--id", required=True)
     args = parser.parse_args(argv)
     environ, now = dict(os.environ), datetime.now(UTC)
     try:
@@ -1015,17 +1111,22 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
         elif args.command == "generated-alerts":
-            found = {
-                name: json.loads(path.read_text() or "null")
-                for name, path in (("rule", args.rule), ("group", args.group))
-            }
-            for target in generated_alerts(
-                json.loads(args.plan.read_text()),
-                json.loads(args.resources.read_text()),
-                found,
-                json.loads(args.absent.read_text()),
+            plan = json.loads(args.plan.read_text())
+            resources = json.loads(args.resources.read_text())
+            if not isinstance(resources, list) or not all(
+                isinstance(item, str) for item in resources
             ):
-                print(target)
+                raise Refused("alertas gerados: inventário do RG inválido")
+            if args.final:
+                confirm_removed(plan, resources)
+            else:
+                for target in generated_alerts(
+                    plan, resources, *alerts_inventory(plan, resources)
+                ):
+                    print(target)
+        elif args.command == "confirm-absent":
+            if read_resource(args.id) is not None:
+                raise Refused(f"{described(args.id)} continua existindo")
         elif args.command == "residuals":
             found = residuals(json.load(sys.stdin))
             print(json.dumps(found, indent=1))

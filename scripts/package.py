@@ -83,7 +83,7 @@ def indexed(app: Any) -> list[str]:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", choices=["ingestion", "consumer"])
+    parser.add_argument("app", choices=["ingestion", "consumer", "query"])
     parser.add_argument("output", type=Path)
     parser.add_argument("--site-packages", type=Path)
     args = parser.parse_args()

@@ -192,6 +192,7 @@ def test_manifest_binds_run_commit_backend_dependencies_and_packages(
     assert set(record["packages_sha256"]) == {
         "ingestion-release.zip",
         "consumer-release.zip",
+        "query-release.zip",
     }
     assert set(record["requirements_sha256"]) == set(pipeline.APPS)
     assert record["backend"]["key"] == "labs/azure-001/lab/terraform.tfstate"

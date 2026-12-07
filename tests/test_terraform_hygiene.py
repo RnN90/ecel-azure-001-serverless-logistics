@@ -15,7 +15,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from remote_modules import acquired_modules, declared_modules
 
 MODULES = acquired_modules()
-FLEX = [path for key, path in MODULES.items() if key in {"ingestion", "consumer"}]
+FLEX = [
+    path for key, path in MODULES.items() if key in {"ingestion", "consumer", "query"}
+]
 DIRECTORIES = sorted(
     {
         path.parent
@@ -91,6 +93,7 @@ def test_versions_and_module_sources_are_pinned() -> None:
         "monitoring",
         "ingestion",
         "consumer",
+        "query",
         "api",
     }
     refs = {
@@ -120,7 +123,7 @@ def test_azapi_is_limited_to_the_flex_sites() -> None:
     ]
     assert sorted(found) == sorted(
         (key, kind, name)
-        for key in ("ingestion", "consumer")
+        for key in ("ingestion", "consumer", "query")
         for kind, name in [
             ("azapi_resource", "app"),
             ("azapi_update_resource", "basic_auth"),
@@ -174,7 +177,7 @@ def test_trivy_exception_is_single_scoped_and_expiring() -> None:
     ]
     assert sorted((key, name, line) for key, name, _, line in found) == [
         (key, "main.tf", "#trivy:ignore:AVD-AZU-0010:exp:2026-12-28")
-        for key in ("consumer", "ingestion")
+        for key in ("consumer", "ingestion", "query")
     ]
     for key, name, number, _ in found:
         lines = (MODULES[key] / name).read_text().splitlines()

@@ -16,15 +16,18 @@ module "api" {
     path         = "logistics"
   }
   operation = {
-    id           = "submit-shipment-event"
+    id           = local.submit_operation
     display_name = "Submit shipment event"
     method       = "POST"
     url_template = "/shipments/events"
   }
   policy_xml = templatefile("${path.module}/policy.xml.tftpl", {
-    tenant_id        = var.tenant_id
-    ingress_audience = "api://${var.ingress_client_id}"
-    backend_audience = local.backend_audience
+    tenant_id         = var.tenant_id
+    ingress_audience  = "api://${var.ingress_client_id}"
+    backend_audience  = local.backend_audience
+    submit_operation  = local.submit_operation
+    query_operation   = local.query_operation
+    query_backend_url = "https://${module.query.hostname}/api"
   })
 
   depends_on = [terraform_data.readiness]

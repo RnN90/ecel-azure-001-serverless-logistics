@@ -69,15 +69,15 @@ secret-check:
 # ZIP fonte: inspeção e referência de hash. Duas gerações idênticas comprovam a reprodutibilidade.
 package:
 	@set -eu; work=$$(mktemp -d); trap 'rm -rf "$$work"' EXIT; \
-	for app in ingestion consumer; do \
+	for app in ingestion consumer query; do \
 		$(PYTHON) -B scripts/package.py $$app dist/$$app.zip; \
 		$(PYTHON) -B scripts/package.py $$app "$$work/$$app.zip"; \
 		cmp dist/$$app.zip "$$work/$$app.zip"; \
 	done; \
-	sha256sum dist/ingestion.zip dist/consumer.zip
+	sha256sum dist/ingestion.zip dist/consumer.zip dist/query.zip
 
 dependency-check:
-	@set -eu; for app in ingestion consumer; do \
+	@set -eu; for app in ingestion consumer query; do \
 		$(PYTHON) -B -m pip_audit --strict --require-hashes --disable-pip --progress-spinner off \
 			-r functions/$$app/requirements.lock; \
 	done
@@ -86,7 +86,7 @@ dependency-check:
 # Duas instalações independentes precisam gerar o mesmo ZIP; o smoke importa somente o conteúdo do ZIP.
 release-package:
 	@set -eu; work=$$(mktemp -d); trap 'rm -rf "$$work"' EXIT; \
-	for app in ingestion consumer; do \
+	for app in ingestion consumer query; do \
 		for build in 1 2; do \
 			$(UV) --no-config pip install --quiet --target "$$work/$$app-$$build" --python "$(PYTHON)" \
 				--python-version 3.13 --python-platform x86_64-manylinux_2_28 \
@@ -99,4 +99,4 @@ release-package:
 		$(PYTHON) -I -S -B -c 'import sys; sys.path[:0] = [".", ".python_packages/lib/site-packages", sys.argv[2]]; import function_app, package; print(sys.argv[1], package.indexed(function_app.app))' $$app "$(CURDIR)/scripts"; \
 		cd "$(CURDIR)"; \
 	done; \
-	sha256sum dist/ingestion-release.zip dist/consumer-release.zip
+	sha256sum dist/ingestion-release.zip dist/consumer-release.zip dist/query-release.zip

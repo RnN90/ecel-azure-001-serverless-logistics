@@ -1,10 +1,24 @@
 <policies>
   <inbound>
     <base />
-    <validate-azure-ad-token tenant-id="${tenant_id}" failed-validation-httpcode="401">
-      <audiences><audience>${ingress_audience}</audience></audiences>
-      <required-claims><claim name="roles" match="any"><value>Shipment.Submit</value></claim></required-claims>
-    </validate-azure-ad-token>
+    <choose>
+      <when condition="@(context.Operation.Id == "${submit_operation}")">
+        <validate-azure-ad-token tenant-id="${tenant_id}" failed-validation-httpcode="401">
+          <audiences><audience>${ingress_audience}</audience></audiences>
+          <required-claims><claim name="roles" match="any"><value>Shipment.Submit</value></claim></required-claims>
+        </validate-azure-ad-token>
+      </when>
+      <when condition="@(context.Operation.Id == "${query_operation}")">
+        <validate-azure-ad-token tenant-id="${tenant_id}" failed-validation-httpcode="401">
+          <audiences><audience>${ingress_audience}</audience></audiences>
+          <required-claims><claim name="roles" match="any"><value>Shipment.Read</value></claim></required-claims>
+        </validate-azure-ad-token>
+        <set-backend-service base-url="${query_backend_url}" />
+      </when>
+      <otherwise>
+        <return-response><set-status code="403" reason="Forbidden" /></return-response>
+      </otherwise>
+    </choose>
     <authentication-managed-identity resource="${backend_audience}" ignore-error="false" />
   </inbound>
   <backend><base /></backend>

@@ -20,6 +20,18 @@ O produtor chama `POST /logistics/shipments/events` com token Entra e app role `
 
 A ingestão responde 202 somente após a confirmação do Event Grid. Uma falha ou resposta ambígua gera 503, e o cliente repete o mesmo `event_id`. A consumidora é a única escritora. Num transactional batch na partição `/shipment_id`, ela cria o recibo `event:<event_id>` e cria ou avança a projeção com `if_match_etag`. Em 409/412 ou resposta ambígua, relê recibo e projeção, e somente um hash idêntico permite ack. 429 tem retry limitado que respeita `x-ms-retry-after-ms`. Gap, conflito e falha inconclusiva lançam exceção: o host devolve a mensagem, e o Service Bus a leva à DLQ depois de 10 entregas.
 
+## Consulta de remessas
+
+`GET /logistics/shipments/{shipment_id}` usa o mesmo APIM e uma Function App Flex dedicada. O [contrato de consulta](../contracts/query-v1/README.md) é byte a byte o do AWS-001.
+
+- **Autorização por operação.** A policy reconhece duas operações: `submit-shipment-event` exige `Shipment.Submit`, e `get-shipment` exige `Shipment.Read`. Tenant e audience são os mesmos. Qualquer outra operação recebe 403, inclusive uma criada sem alterar a policy.
+- **Identidade.** A Function `query` tem uma role Cosmos própria, só com `items/read` no container, e a role `metadata` existente na conta. O Cosmos não separa projeção e recibos da mesma partição: o código faz apenas o point read de `projection`.
+- **Backend.** Easy Auth restrito à identidade do APIM, storage e rede iguais aos da ingestão.
+- **Ordenação.** A Function é criada depois da consumer, na mesma subnet. A operação é criada depois de toda a API do módulo e excluída antes dela, para evitar o 412 do APIM.
+- **Consistência.** A conta usa Session, e a consulta não compartilha a sessão da consumidora: uma leitura pode devolver um estado anterior por um instante.
+
+Histórico e listagem estão no [backlog da aplicação](../contracts/query-v1/README.md#backlog-da-aplicação).
+
 ## Equivalência com o AWS-001
 
 | AWS-001 | AZURE-001 | Diferença justificada |
@@ -37,10 +49,11 @@ A ingestão responde 202 somente após a confirmação do Event Grid. Uma falha 
 
 | Identidade | Concessão | Escopo |
 | --- | --- | --- |
-| APIM (system-assigned) | Autorizada pelo Easy Auth da ingestão (`allowed_identities`) | Function de ingestão |
+| APIM (system-assigned) | Autorizada pelo Easy Auth da ingestão e da consulta (`allowed_identities`) | Functions de ingestão e consulta |
 | Ingestão (system-assigned) | `EventGrid Data Sender` | Topic do LAB |
 | Event Grid topic (system-assigned) | `Azure Service Bus Data Sender` e `Storage Blob Data Contributor` | Queue `shipments` e container de dead-letter |
 | Consumidora (system-assigned) | `Azure Service Bus Data Receiver` e roles Cosmos customizadas (metadata e escrita) | Queue `shipments`, conta (metadata) e container `shipments` |
+| Consulta (system-assigned) | Roles Cosmos customizadas (metadata e `items/read`) | Conta (metadata) e container `shipments` |
 | Funções (system-assigned) | `Monitoring Metrics Publisher` | Application Insights do LAB |
 | Storage de cada Function (user-assigned) | `Storage Blob Data Owner` | Storage de runtime da própria Function |
 
@@ -53,7 +66,7 @@ O root `terraform/environments/lab/` fixa Terraform 1.15.8, AzureRM 5.14.0, lock
 - `transport` (`modules/azure/event-grid-servicebus`): topic, namespace, fila `shipments`, dead-letter e subscription de `shipment.status.updated`;
 - `shipments` (`modules/azure/cosmos-sql-serverless`): conta, database `logistics`, container `shipments` e roles Cosmos;
 - `monitoring` (`modules/azure/log-analytics-app-insights`): workspace e Application Insights;
-- `ingestion` e `consumer` (`modules/azure/function-app-flex`): plan FC1, storage, identidade e Function;
+- `ingestion`, `consumer` e `query` (`modules/azure/function-app-flex`): plan FC1, storage, identidade e Function;
 - `api` (`modules/azure/apim-consumption-api`): APIM por ciclo, API, operação e a policy de `policy.xml.tftpl`.
 
 `moved.tf` registra a correspondência com os endereços anteriores. Configuração dos providers (incluindo `features` de APIM e Application Insights), concessões entre módulos e a policy da API ficam no root. Antes de criar qualquer recurso, um `precondition` exige os hashes das evidências de plataforma e capacidade. `resource_provider_registrations = "none"` impede que a pipeline registre providers. O resource group `rg-ecel-azure001-lab` pertence à Federation e não ao state do LAB.
@@ -62,7 +75,7 @@ O state fica na key `labs/azure-001/lab/terraform.tfstate` do container `tfstate
 
 ## FinOps e teardown
 
-Estimativa de engenharia retail para East US 2: cerca de USD 2,05 por 24 h, incluindo APIM Consumption, Flex Consumption, Event Grid, Service Bus Standard, Cosmos DB Serverless com storage, Log Analytics e storages de runtime. O preço-base do Service Bus Standard domina o custo em repouso. Preços do offer da assinatura e quota Flex são confirmados na evidência de capacidade antes do primeiro plan. O budget alerta, mas não interrompe despesas.
+Estimativa de engenharia retail para East US 2: cerca de USD 2,05 por 24 h, incluindo APIM Consumption, Flex Consumption, Event Grid, Service Bus Standard, Cosmos DB Serverless com storage, Log Analytics e storages de runtime. O preço-base do Service Bus Standard domina o custo em repouso. Preços do offer da assinatura e quota Flex são confirmados na evidência de capacidade antes do primeiro plan. O budget alerta, mas não interrompe despesas. A camada de consulta acrescenta menos de USD 0,10 por 1.000 consultas, sem franquia: Flex on-demand a USD 0,000026 por GB-s (cerca de USD 0,05, supondo 1 s a 2 GB por consulta), APIM a USD 0,035 por 10 mil chamadas e Cosmos DB a USD 0,25 por milhão de RUs (Retail Prices API, East US 2, 07/12/2026).
 
 Todos os recursos compatíveis recebem as tags `program`, `lab_id`, `managed_by`, `lifecycle`, `cost_center`, `data_classification=synthetic`. O lifecycle é sob demanda: o LAB fica provisionado até o owner disparar `cleanup.yml`, sem destruição automática. O cleanup:
 
@@ -77,11 +90,12 @@ Foundation, Federation, backend e demais LABs ficam fora do escopo.
 1. O aceite mínimo da pipeline é somente leitura:
    - no-op plan e inventário;
    - Functions `Running`;
-   - acesso direto à ingestão negado com 401;
+   - acesso direto à ingestão e à consulta negado com 401;
    - consumer negado com 403;
-   - APIM sem token negado com 401.
+   - APIM sem token negado com 401 nas duas operações.
 2. O exercício humano cobre:
-   - 202 via APIM;
+   - 202 via APIM e consulta de cada estado;
+   - cada app role recusada na operação da outra;
    - sequência 1–2–3, replay, conflito e ordem 3–2–1;
    - entrega negada no Event Grid;
    - DLQs e leitura da projeção;

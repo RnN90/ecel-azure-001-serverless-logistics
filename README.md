@@ -34,9 +34,12 @@ flowchart LR
     SB -->|PeekLock| CON[Function Flex consumidora]
     SB -. MaxDeliveryCount .-> DL2[DeadLetterQueue]
     CON -->|transactional batch| DB[(Cosmos DB NoSQL Serverless)]
+    CL -->|token com Shipment.Read| APIM
+    APIM -->|Managed Identity| QRY[Function Flex de consulta]
+    QRY -->|point read| DB
 ```
 
-O APIM valida o token Entra do cliente com a app role `Shipment.Submit` e chama a Function de ingestão com Managed Identity. O Easy Auth da Function aceita somente o principal da APIM. A ingestão valida o corpo de até 4 KiB, publica um CloudEvent no Event Grid e responde 202 após a confirmação. O Service Bus entrega uma mensagem por invocação à consumidora, que não tem ingresso público. A consumidora grava recibo e projeção num transactional batch, na partição da remessa, com ETag contra escrita concorrente. Gap, conflito e falha inconclusiva deixam a mensagem para reprocessamento e eventual DLQ.
+O APIM valida o token Entra do cliente com a app role da operação (`Shipment.Submit` no envio, `Shipment.Read` na consulta) e chama a Function correspondente com Managed Identity. O Easy Auth da Function aceita somente o principal da APIM. A ingestão valida o corpo de até 4 KiB, publica um CloudEvent no Event Grid e responde 202 após a confirmação. O Service Bus entrega uma mensagem por invocação à consumidora, que não tem ingresso público. A consumidora grava recibo e projeção num transactional batch, na partição da remessa, com ETag contra escrita concorrente. Gap, conflito e falha inconclusiva deixam a mensagem para reprocessamento e eventual DLQ.
 
 O nome e o hostname do APIM mudam a cada ciclo (`terraform_data.cycle`). Para chamar a API, inclusive nos exercícios hands-on, use sempre o output do ciclo corrente: `terraform -chdir=terraform/environments/lab output -raw shipment_api`.
 
@@ -71,7 +74,7 @@ Os módulos vêm do catálogo [ecel-modules](https://github.com/RnN90/ecel-modul
 `requirements.in` fixa as dependências diretas de cada Function. `requirements.lock` fixa a árvore transitiva com hashes, somente wheels, para Linux x86_64 e CPython 3.13. Para revisar uma atualização de dependência:
 
 ```sh
-for app in ingestion consumer; do
+for app in ingestion consumer query; do
   "$TOOLCHAIN/bin/uv" --no-config pip compile "functions/$app/requirements.in" \
     --python "$TOOLCHAIN/bin/python3.13" --python-version 3.13 --python-platform x86_64-manylinux_2_28 \
     --generate-hashes --only-binary :all: --no-header -o "functions/$app/requirements.lock"
@@ -79,6 +82,21 @@ done
 ```
 
 `make package` gera o ZIP fonte (`dist/<app>.zip`), sem dependências, para inspeção e referência de hash. O artefato de implantação é `dist/<app>-release.zip`, gerado por `make release-package` com as wheels do lock em `.python_packages/lib/site-packages`. É o layout que o Flex Consumption executa via OneDeploy sem remote build. Duas gerações independentes precisam ser idênticas, e o smoke importa cada Function App somente a partir do ZIP. ZIPs, caches e dependências vendorizadas nunca são versionados.
+
+## Teste funcional autenticado
+
+Com o LAB provisionado e as app roles `Shipment.Submit` e `Shipment.Read` atribuídas ao operador:
+
+```sh
+token=$(az account get-access-token --resource "api://$INGRESS_CLIENT_ID" --query accessToken -o tsv)
+call() { printf 'header = "Authorization: Bearer %s"\n' "$token" | curl --config - --proto =https -sS -w ' %{http_code}\n' "$@"; }
+for event in example in-transit delivered; do
+  call -H 'Content-Type: application/json' --data-binary "@contracts/v1/$event.json" "$API/shipments/events"
+  call "$API/shipments/shipment-001"   # repetir com backoff até a sequence esperada
+done
+```
+
+`$API` é `https://<apim>.azure-api.net/logistics` do ciclo corrente. O aceite exige `CREATED`, `IN_TRANSIT` e `DELIVERED`, nesta ordem, 404 para uma remessa inexistente e 400 para um identificador inválido. Para demonstrar o isolamento, um token só com `Shipment.Read` recebe 401 no envio, e um token só com `Shipment.Submit` recebe 401 na consulta. Depois de mudar uma atribuição, obtenha um token novo.
 
 ## CI/CD
 

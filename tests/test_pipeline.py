@@ -181,6 +181,8 @@ def bundle(tmp_path: Path) -> tuple[Path, Path, Path]:
     summary.write_text("### Terraform plan (apply)\n")
     for app in pipeline.APPS:
         (tmp_path / f"{app}-release.zip").write_bytes(app.encode())
+    for name in pipeline.WEB_FILES:
+        (tmp_path / name).write_bytes(name.encode())
     return plan, tmp_path, summary
 
 
@@ -193,6 +195,8 @@ def test_manifest_binds_run_commit_backend_dependencies_and_packages(
         "ingestion-release.zip",
         "consumer-release.zip",
         "query-release.zip",
+        "web.zip",
+        "web-manifest.json",
     }
     assert set(record["requirements_sha256"]) == set(pipeline.APPS)
     assert record["backend"]["key"] == "labs/azure-001/lab/terraform.tfstate"
@@ -215,9 +219,12 @@ def test_manifest_binds_run_commit_backend_dependencies_and_packages(
         )
     with pytest.raises(pipeline.Refused):
         pipeline.verify(record, "destroy", plan, packages, summary, ENV, later)
-    (packages / "consumer-release.zip").write_bytes(b"tampered")
-    with pytest.raises(pipeline.Refused, match="packages_sha256"):
-        pipeline.verify(record, "apply", plan, packages, summary, ENV, later)
+    for name in ("consumer-release.zip", "web-manifest.json"):
+        original = (packages / name).read_bytes()
+        (packages / name).write_bytes(b"tampered")
+        with pytest.raises(pipeline.Refused, match="packages_sha256"):
+            pipeline.verify(record, "apply", plan, packages, summary, ENV, later)
+        (packages / name).write_bytes(original)
 
 
 def test_destroy_manifest_does_not_require_packages(tmp_path: Path) -> None:
@@ -414,6 +421,7 @@ def test_tfvars_requires_every_input_and_is_private(tmp_path: Path) -> None:
         "LAB_OWNER_EMAIL": "owner@example.invalid",
         "BACKEND_CLIENT_ID": CLIENT,
         "INGRESS_CLIENT_ID": PRINCIPAL,
+        "WEB_CLIENT_ID": PRINCIPAL,
         "PLATFORM_ACCEPTANCE_SHA256": "c" * 64,
         "CAPACITY_ACCEPTANCE_SHA256": "d" * 64,
     }

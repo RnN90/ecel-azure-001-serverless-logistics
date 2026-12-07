@@ -89,19 +89,29 @@ jobs:
             > "$ECEL_WORK/runtimes.json"
           python3 -B scripts/pipeline.py preflight-cloud --providers "$ECEL_WORK/providers.json" \
             --group "$ECEL_WORK/group.json" --runtimes "$ECEL_WORK/runtimes.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Frontend do Quality desta execução
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.quality.outputs.web_artifact_id }}
+          path: ${{ runner.temp }}/web-artifact
       - name: Plan do LAB
         env:
+          WEB_SHA256: ${{ needs.quality.outputs.web_sha256 }}
           LAB_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           LAB_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
           WORKLOAD_SUBNET_ID: ${{ secrets.WORKLOAD_SUBNET_ID }}
           LAB_OWNER_EMAIL: ${{ secrets.LAB_OWNER_EMAIL }}
           BACKEND_CLIENT_ID: ${{ secrets.BACKEND_CLIENT_ID }}
           INGRESS_CLIENT_ID: ${{ secrets.INGRESS_CLIENT_ID }}
+          WEB_CLIENT_ID: ${{ secrets.WEB_CLIENT_ID }}
           PLATFORM_ACCEPTANCE_SHA256: ${{ secrets.PLATFORM_ACCEPTANCE_SHA256 }}
           CAPACITY_ACCEPTANCE_SHA256: ${{ secrets.CAPACITY_ACCEPTANCE_SHA256 }}
         run: |
           bundle="$ECEL_WORK/bundle"; mkdir -m 700 "$bundle"
           cp dist/ingestion-release.zip dist/consumer-release.zip dist/query-release.zip "$bundle/"
+          # Conferido contra o output do Quality antes de entrar no bundle. Sem novo build e sem executar nada do artifact.
+          python3 -B scripts/frontend.py unpack --source "$RUNNER_TEMP/web-artifact" --sha256 "$WEB_SHA256" --out "$ECEL_WORK/web"
+          cp "$RUNNER_TEMP/web-artifact/web.zip" "$RUNNER_TEMP/web-artifact/web-manifest.json" "$bundle/"
           python3 -B scripts/pipeline.py tfvars --out "$ECEL_WORK/lab.tfvars.json"
           terraform -chdir="$LAB_DIR" plan -lock=true -var-file="$ECEL_WORK/lab.tfvars.json" -out="$bundle/tfplan" \
             > "$ECEL_WORK/plan.log" 2>&1 || { if grep -q '╷' "$ECEL_WORK/plan.log"; then sed -n '/╷/,$p' "$ECEL_WORK/plan.log"; else tail -n 30 "$ECEL_WORK/plan.log"; fi; exit 1; }
@@ -116,7 +126,7 @@ jobs:
           bundle="$ECEL_WORK/bundle"
           python3 -B scripts/pipeline.py manifest --kind apply --plan "$bundle/tfplan" --packages "$bundle" \
             --summary "$bundle/summary.md" > "$bundle/manifest.json"
-          tar -C "$bundle" -cf "$ECEL_WORK/bundle.tar" tfplan ingestion-release.zip consumer-release.zip query-release.zip manifest.json summary.md
+          tar -C "$bundle" -cf "$ECEL_WORK/bundle.tar" tfplan ingestion-release.zip consumer-release.zip query-release.zip web.zip web-manifest.json manifest.json summary.md
           sha=$(sha256sum "$ECEL_WORK/bundle.tar" | cut -d' ' -f1)
           key="azure-001/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/apply.tar"
           # Origem do OneDeploy: os pacotes do bundle, no mesmo container WORM (imutáveis, sem sobrescrita).
@@ -135,7 +145,7 @@ jobs:
           { echo; echo "Bundle: \`$key\` · SHA-256 \`$sha\`"; echo "Aprovar **lab-deploy** somente se este resumo foi revisado."; } >> "$GITHUB_STEP_SUMMARY"
 
   apply:
-    needs: plan
+    needs: [quality, plan]
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     environment: lab-deploy
@@ -170,7 +180,7 @@ jobs:
           echo "$BUNDLE_SHA256  $ECEL_WORK/bundle.tar" | sha256sum -c --quiet
           bundle="$ECEL_WORK/bundle"; mkdir -m 700 "$bundle"
           tar -C "$bundle" --no-same-owner --no-same-permissions -xf "$ECEL_WORK/bundle.tar" \
-            tfplan ingestion-release.zip consumer-release.zip query-release.zip manifest.json summary.md
+            tfplan ingestion-release.zip consumer-release.zip query-release.zip web.zip web-manifest.json manifest.json summary.md
           python3 -B scripts/pipeline.py verify --kind apply --manifest "$bundle/manifest.json" \
             --plan "$bundle/tfplan" --packages "$bundle" --summary "$bundle/summary.md"
           # O resumo aprovado precisa corresponder ao plan que será aplicado (regenerado aqui, comparado byte a byte).
@@ -217,6 +227,19 @@ jobs:
           done
           { echo '### Rota de publicação'; echo '```json'; cat "$evidence"; echo '```'
             echo "run $GITHUB_RUN_ID, commit $GITHUB_SHA, evidência sha256 $(sha256sum "$evidence" | cut -d' ' -f1)"; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Frontend via zipdeploy ARM (User Delegation SAS, sem deployment token)
+        env:
+          TF_STATE_ACCOUNT: ${{ secrets.TF_STATE_ACCOUNT }}
+          CI_PRINCIPAL_ID: ${{ secrets.AZURE_PRINCIPAL_ID }}
+          LAB_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          WEB_SHA256: ${{ needs.quality.outputs.web_sha256 }}
+        run: |
+          terraform -chdir="$LAB_DIR" output -json web > "$ECEL_WORK/web.json"
+          python3 -B scripts/static_site.py --source "$ECEL_WORK/bundle" --sha256 "$WEB_SHA256" --web "$ECEL_WORK/web.json" \
+            --package "$ECEL_WORK/site.zip" --account "$TF_STATE_ACCOUNT" --container "$BUNDLE_CONTAINER" \
+            --blob "azure-001/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/site.zip" --principal "$CI_PRINCIPAL_ID" --tenant "$LAB_TENANT_ID" \
+            > "$ECEL_WORK/site-route.json"
+          { echo '### Publicação do frontend'; echo '```json'; cat "$ECEL_WORK/site-route.json"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Encerrar uso do bundle
         if: ${{ always() }}
         run: |
@@ -224,7 +247,7 @@ jobs:
           rm -rf "$ECEL_WORK/bundle" "$ECEL_WORK/bundle.tar"
 
   acceptance:
-    needs: apply
+    needs: [quality, apply]
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     environment: lab-plan
@@ -252,6 +275,7 @@ jobs:
           LAB_OWNER_EMAIL: ${{ secrets.LAB_OWNER_EMAIL }}
           BACKEND_CLIENT_ID: ${{ secrets.BACKEND_CLIENT_ID }}
           INGRESS_CLIENT_ID: ${{ secrets.INGRESS_CLIENT_ID }}
+          WEB_CLIENT_ID: ${{ secrets.WEB_CLIENT_ID }}
           PLATFORM_ACCEPTANCE_SHA256: ${{ secrets.PLATFORM_ACCEPTANCE_SHA256 }}
           CAPACITY_ACCEPTANCE_SHA256: ${{ secrets.CAPACITY_ACCEPTANCE_SHA256 }}
         run: |
@@ -352,6 +376,23 @@ jobs:
             fi
           done
           exit "$failed"
+      - name: Frontend do Quality desta execução
+        if: ${{ !cancelled() && (steps.noop.outcome == 'success' || steps.noop.outcome == 'failure') }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.quality.outputs.web_artifact_id }}
+          path: ${{ runner.temp }}/web-artifact
+      - name: Aceite do frontend
+        if: ${{ !cancelled() && (steps.noop.outcome == 'success' || steps.noop.outcome == 'failure') }}
+        env:
+          WEB_SHA256: ${{ needs.quality.outputs.web_sha256 }}
+        run: |
+          terraform -chdir="$LAB_DIR" output -json web > "$ECEL_WORK/web.json"
+          jq -e .config "$ECEL_WORK/web.json" > "$ECEL_WORK/web-config.json"
+          site=$(jq -er .url "$ECEL_WORK/web.json")
+          python3 -B scripts/frontend.py accept --source "$RUNNER_TEMP/web-artifact" --sha256 "$WEB_SHA256" --site "$site" \
+            --config "$ECEL_WORK/web-config.json" --submit-path /shipments/events --headers authorization | tee -a "$GITHUB_STEP_SUMMARY"
+          { echo "Frontend: $site"; echo "Antes do login, o operador registra a redirect URI deste ciclo: ecel-azure001-redirect set $site/"; } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Lifecycle, custo e handoff
         run: |
           {

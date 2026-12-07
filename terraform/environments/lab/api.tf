@@ -22,6 +22,7 @@ module "api" {
     url_template = "/shipments/events"
   }
   policy_xml = templatefile("${path.module}/policy.xml.tftpl", {
+    web_origin        = local.web_origin
     tenant_id         = var.tenant_id
     ingress_audience  = "api://${var.ingress_client_id}"
     backend_audience  = local.backend_audience

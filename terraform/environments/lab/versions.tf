@@ -6,7 +6,7 @@ terraform {
       source  = "hashicorp/azurerm"
       version = "= 5.14.0"
     }
-    # Somente os dois Microsoft.Web/sites das Flex Functions (AzureWebJobsStorage por identidade, ADR-003).
+    # Somente os Microsoft.Web/sites das Flex Functions (AzureWebJobsStorage por identidade, ADR-003) e a Static Web App.
     azapi = {
       source  = "Azure/azapi"
       version = "= 2.14.0"

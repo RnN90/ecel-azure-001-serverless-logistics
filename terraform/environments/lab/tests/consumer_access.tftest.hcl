@@ -9,6 +9,10 @@ mock_provider "azurerm" {
 
 mock_provider "azapi" {
   override_during = plan
+  override_resource {
+    target = azapi_resource.web
+    values = { output = { properties = { defaultHostname = "web.example.azurestaticapps.net" } } }
+  }
 }
 
 variables {
@@ -18,6 +22,7 @@ variables {
   owner_email                = "owner@example.invalid"
   backend_client_id          = "00000000-0000-0000-0000-0000000000b1"
   ingress_client_id          = "00000000-0000-0000-0000-0000000000a1"
+  web_client_id              = "00000000-0000-0000-0000-0000000000e1"
   platform_acceptance_sha256 = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
   capacity_acceptance_sha256 = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 }

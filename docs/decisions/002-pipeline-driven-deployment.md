@@ -81,7 +81,7 @@ Bloqueio de rede, recurso inexistente ou erro não classificado ficam INCONCLUSI
 
 | Environment | Proteções | Secrets |
 | --- | --- | --- |
-| `lab-plan` | Somente `main`; bypass de administradores desabilitado | `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_CLIENT_ID` e `AZURE_PRINCIPAL_ID` (ci-plan), `TF_STATE_ACCOUNT`, `FOUNDATION_STATE_ACCOUNT`, `DEPLOY_CLIENT_ID`, `WORKLOAD_SUBNET_ID`, `LAB_OWNER_EMAIL`, `BACKEND_CLIENT_ID`, `INGRESS_CLIENT_ID`, `PLATFORM_ACCEPTANCE_SHA256`, `CAPACITY_ACCEPTANCE_SHA256` |
+| `lab-plan` | Somente `main`; bypass de administradores desabilitado | `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_CLIENT_ID` e `AZURE_PRINCIPAL_ID` (ci-plan), `TF_STATE_ACCOUNT`, `FOUNDATION_STATE_ACCOUNT`, `DEPLOY_CLIENT_ID`, `WORKLOAD_SUBNET_ID`, `LAB_OWNER_EMAIL`, `BACKEND_CLIENT_ID`, `INGRESS_CLIENT_ID`, `WEB_CLIENT_ID`, `PLATFORM_ACCEPTANCE_SHA256`, `CAPACITY_ACCEPTANCE_SHA256` |
 | `lab-deploy` | Somente `main`; required reviewer; bypass desabilitado | `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_CLIENT_ID` e `AZURE_PRINCIPAL_ID` (ci-deploy), `TF_STATE_ACCOUNT`, `FOUNDATION_STATE_ACCOUNT` |
 | `lab-cleanup` | Somente `main`; required reviewer; bypass desabilitado | Mesmos secrets de `lab-deploy` |
 

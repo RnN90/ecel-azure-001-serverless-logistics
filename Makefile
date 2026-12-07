@@ -26,7 +26,7 @@ python-check:
 	$(PYTHON) -B -c 'import sys; assert (3, 13, 18) <= sys.version_info[:3] < (3, 14)'
 	$(PYTHON) -m ruff format --check $(PY_PATHS)
 	$(PYTHON) -m ruff check $(PY_PATHS)
-	$(PYTHON) -m mypy src scripts/package.py scripts/pipeline.py scripts/remote_modules.py scripts/secrets_gate.py
+	$(PYTHON) -m mypy src scripts/package.py scripts/pipeline.py scripts/frontend.py scripts/remote_modules.py scripts/secrets_gate.py
 	PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 $(PYTHON) -B -m pytest -q
 
 terraform-fmt:
@@ -100,3 +100,9 @@ release-package:
 		cd "$(CURDIR)"; \
 	done; \
 	sha256sum dist/ingestion-release.zip dist/consumer-release.zip dist/query-release.zip
+
+# Frontend: lockfile congelado, advisories, tipos, testes e build. Roda sem credenciais cloud.
+BUN ?= bun
+.PHONY: web
+web:
+	cd web && "$(BUN)" install --frozen-lockfile --ignore-scripts && "$(BUN)" audit && "$(BUN)" run check && "$(BUN)" test && "$(BUN)" run build

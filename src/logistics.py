@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any, Protocol
 
 from contract import STATUSES, ShipmentEvent, unique_fields
+from shipment_collections import entry
 
 SOURCE = "ecel.logistics"
 PROJECTION = "projection"
@@ -116,6 +117,7 @@ def project(store: Store, event: ShipmentEvent, *, attempts: int = 3) -> str:
             "shipment_id": partition,
             "sequence": event.sequence,
             "status": event.status,
+            "events": [*(current or {}).get("events", []), entry(event)],
         }
         if current is None and event.sequence == 1:
             advance: Operation = ("create", (next_projection,), {})

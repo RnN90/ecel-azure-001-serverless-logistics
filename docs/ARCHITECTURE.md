@@ -24,13 +24,20 @@ A ingestão responde 202 somente após a confirmação do Event Grid. Uma falha 
 
 `GET /logistics/shipments/{shipment_id}` usa o mesmo APIM e uma Function App Flex dedicada. O [contrato de consulta](../contracts/query-v1/README.md) é byte a byte o do AWS-001.
 
-- **Autorização por operação.** A policy reconhece duas operações: `submit-shipment-event` exige `Shipment.Submit`, e `get-shipment` exige `Shipment.Read`. Tenant e audience são os mesmos. Qualquer outra operação recebe 403, inclusive uma criada sem alterar a policy.
-- **Identidade.** A Function `query` tem uma role Cosmos própria, só com `items/read` no container, e a role `metadata` existente na conta. O Cosmos não separa projeção e recibos da mesma partição: o código faz apenas o point read de `projection`.
+- **Autorização por operação.** A policy reconhece quatro operações: `submit-shipment-event` exige `Shipment.Submit`; `get-shipment`, `get-shipment-events` e `list-shipments` exigem `Shipment.Read`. Tenant e audience são os mesmos. Qualquer outra operação recebe 403, inclusive uma criada sem alterar a policy.
+- **Identidade.** A Function `query` tem uma role Cosmos própria, só com `items/read`, `executeQuery` e `readChangeFeed` no container, sem escrita, e a role `metadata` existente na conta. A Microsoft [exige as duas últimas](https://learn.microsoft.com/azure/cosmos-db/nosql/reference-data-plane-security) para queries pelo SDK; o código não lê o change feed. O Cosmos não separa projeção e recibos do mesmo container: o código faz apenas o point read de `projection` e a query da listagem.
 - **Backend.** Easy Auth restrito à identidade do APIM, storage e rede iguais aos da ingestão.
-- **Ordenação.** A Function é criada depois da consumer, na mesma subnet. A operação é criada depois de toda a API do módulo e excluída antes dela, para evitar o 412 do APIM.
+- **Ordenação.** A Function é criada depois da consumer, na mesma subnet. As operações são criadas uma por vez, depois de toda a API do módulo, e excluídas antes dela, para evitar o 412 do APIM.
 - **Consistência.** A conta usa Session, e a consulta não compartilha a sessão da consumidora: uma leitura pode devolver um estado anterior por um instante.
 
-Histórico e listagem estão no [backlog da aplicação](../contracts/query-v1/README.md#backlog-da-aplicação).
+### Histórico e listagem
+
+O [contrato de coleções](../contracts/collections-v1/README.md) é byte a byte o do AWS-001.
+
+- **Histórico.** A consumidora grava `event_id`, `sequence`, `status` e `occurred_at` de cada evento aplicado na projeção, no mesmo batch do recibo. A consulta é um point read. O desenho atende ao limite atual de três eventos por remessa e não é um modelo genérico de Event Sourcing.
+- **Listagem.** Uma query parametrizada e ordenada por `shipment_id` lê só as projeções. Ela é cross-partition, porque cada remessa é uma partição lógica, e usa a política de indexação padrão do container. O consumo cresce com o número de partições físicas; no volume do LAB, espera-se uma.
+- **Limites.** No máximo 101 itens por chamada, 3 s por leitura e 5 s para iniciar novas páginas internas. Somada a leitura em andamento, a operação termina em cerca de 8 s, além da obtenção do token da Managed Identity. Cada listagem registra no log o número de requisições e as RUs.
+- **Ordem.** A função recusa com 503 uma página fora da ordem ASCII, em vez de pular remessas.
 
 ## Equivalência com o AWS-001
 
@@ -53,7 +60,7 @@ Histórico e listagem estão no [backlog da aplicação](../contracts/query-v1/R
 | Ingestão (system-assigned) | `EventGrid Data Sender` | Topic do LAB |
 | Event Grid topic (system-assigned) | `Azure Service Bus Data Sender` e `Storage Blob Data Contributor` | Queue `shipments` e container de dead-letter |
 | Consumidora (system-assigned) | `Azure Service Bus Data Receiver` e roles Cosmos customizadas (metadata e escrita) | Queue `shipments`, conta (metadata) e container `shipments` |
-| Consulta (system-assigned) | Roles Cosmos customizadas (metadata e `items/read`) | Conta (metadata) e container `shipments` |
+| Consulta (system-assigned) | Roles Cosmos customizadas (metadata, `items/read`, `executeQuery` e `readChangeFeed`) | Conta (metadata) e container `shipments` |
 | Funções (system-assigned) | `Monitoring Metrics Publisher` | Application Insights do LAB |
 | Storage de cada Function (user-assigned) | `Storage Blob Data Owner` | Storage de runtime da própria Function |
 
@@ -75,7 +82,7 @@ O state fica na key `labs/azure-001/lab/terraform.tfstate` do container `tfstate
 
 ## FinOps e teardown
 
-Estimativa de engenharia retail para East US 2: cerca de USD 2,05 por 24 h, incluindo APIM Consumption, Flex Consumption, Event Grid, Service Bus Standard, Cosmos DB Serverless com storage, Log Analytics e storages de runtime. O preço-base do Service Bus Standard domina o custo em repouso. Preços do offer da assinatura e quota Flex são confirmados na evidência de capacidade antes do primeiro plan. O budget alerta, mas não interrompe despesas. A camada de consulta acrescenta menos de USD 0,10 por 1.000 consultas, sem franquia: Flex on-demand a USD 0,000026 por GB-s (cerca de USD 0,05, supondo 1 s a 2 GB por consulta), APIM a USD 0,035 por 10 mil chamadas e Cosmos DB a USD 0,25 por milhão de RUs (Retail Prices API, East US 2, 07/12/2026).
+Estimativa de engenharia retail para East US 2: cerca de USD 2,05 por 24 h, incluindo APIM Consumption, Flex Consumption, Event Grid, Service Bus Standard, Cosmos DB Serverless com storage, Log Analytics e storages de runtime. O preço-base do Service Bus Standard domina o custo em repouso. Preços do offer da assinatura e quota Flex são confirmados na evidência de capacidade antes do primeiro plan. O budget alerta, mas não interrompe despesas. A camada de consulta acrescenta menos de USD 0,10 por 1.000 consultas, sem franquia: Flex on-demand a USD 0,000026 por GB-s (cerca de USD 0,05, supondo 1 s a 2 GB por consulta), APIM a USD 0,035 por 10 mil chamadas e Cosmos DB a USD 0,25 por milhão de RUs (Retail Prices API, East US 2, 07/12/2026). A listagem segue essa mesma ordem de custo: mesmo a 10 RUs por página, hipótese a medir na homologação, mil páginas custam USD 0,0025 de Cosmos DB.
 
 Todos os recursos compatíveis recebem as tags `program`, `lab_id`, `managed_by`, `lifecycle`, `cost_center`, `data_classification=synthetic`. O lifecycle é sob demanda: o LAB fica provisionado até o owner disparar `cleanup.yml`, sem destruição automática. O cleanup:
 
@@ -92,7 +99,7 @@ Foundation, Federation, backend e demais LABs ficam fora do escopo.
    - Functions `Running`;
    - acesso direto à ingestão e à consulta negado com 401;
    - consumer negado com 403;
-   - APIM sem token negado com 401 nas duas operações.
+   - APIM sem token negado com 401 nas quatro operações.
 2. O exercício humano cobre:
    - 202 via APIM e consulta de cada estado;
    - cada app role recusada na operação da outra;

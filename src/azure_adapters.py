@@ -4,11 +4,25 @@ import os
 from collections.abc import Callable
 from datetime import datetime
 from functools import lru_cache
-from time import sleep
+from time import monotonic, sleep
 from typing import Any
 
 from contract import ShipmentEvent
-from logistics import PROJECTION, Document, Operation, StoreError, envelope
+from logistics import (
+    LOGGER,
+    PROJECTION,
+    Document,
+    Operation,
+    StoreError,
+    envelope,
+)
+
+# Só as projeções, sem histórico. Recibos têm outro id.
+LIST_QUERY = (
+    "SELECT TOP @count c.shipment_id, c.status, c.sequence FROM c "
+    "WHERE c.id = @id AND c.shipment_id > @after ORDER BY c.shipment_id"
+)
+LIST_BUDGET = 5
 
 
 @lru_cache
@@ -157,3 +171,43 @@ def read_projection(shipment_id: str) -> Document | None:
             raise
         return None
     return value
+
+
+def read_page(after: str | None, count: int) -> list[Document]:
+    """Consulta cross-partition ordenada. O timeout do SDK recomeça a cada página: o prazo total fica aqui."""
+    charges: list[float] = []
+
+    def charge(headers: Any, *_: Any) -> None:
+        charges.append(float(headers.get("x-ms-request-charge", 0)))
+
+    started = monotonic()
+    pages = (
+        query_container()
+        .query_items(
+            query=LIST_QUERY,
+            parameters=[
+                {"name": "@count", "value": count},
+                {"name": "@id", "value": PROJECTION},
+                {"name": "@after", "value": after or ""},
+            ],
+            enable_cross_partition_query=True,
+            max_item_count=count,
+            timeout=LIST_BUDGET,
+            read_timeout=3,  # O query plan ignora o read_timeout do cliente.
+            response_hook=charge,
+        )
+        .by_page()
+    )
+    rows: list[Document] = []
+    for page in pages:
+        rows.extend(page)
+        if len(rows) >= count:
+            break
+        if monotonic() - started > LIST_BUDGET:
+            raise TimeoutError("list_budget")
+    LOGGER.info(
+        '{"outcome":"list_read","requests":%d,"request_charge":%.2f}',
+        len(charges),
+        sum(charges),
+    )
+    return rows

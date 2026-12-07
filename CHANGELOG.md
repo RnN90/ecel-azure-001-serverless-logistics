@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Histórico e listagem de remessas (Phase 02.2.3)
+
+- **Funcionalidade.** `GET /logistics/shipments/{shipment_id}/events` devolve os eventos aplicados, e `GET /logistics/shipments` lista as remessas com paginação. Contrato e casos de teste em `contracts/collections-v1`, idênticos aos do AWS-001.
+- **Dados.** A consumidora grava cada evento aplicado na projeção, no mesmo batch do recibo. Recibos e hashes não mudam. Não há migração: o LAB está vazio.
+- **Infraestrutura.** Duas operações no APIM existente, criadas em sequência: de 58 para 60 recursos. O catálogo continua no v0.2.0.
+- **Autorização.** `Shipment.Read` nas três consultas. A role Cosmos da consulta ganha `executeQuery` e `readChangeFeed` no container, as duas ações que a Microsoft exige para queries pelo SDK. Operações não reconhecidas continuam com 403.
+- **Prazo da listagem.** 5 s no total para iniciar novas páginas e 3 s por leitura, inclusive no query plan, que no SDK 4.17.1 ignora o `read_timeout` do cliente.
+- **Pipeline.** O OneDeploy espera as três funções da `query`, e o aceite exige 401 sem token nas três consultas.
+- **Preservado.** `contracts/v1`, `contracts/query-v1`, ingestão, Easy Auth e rede.
+
 ### Consulta de remessas (Phase 02.2.2)
 
 - **Funcionalidade.** `GET /logistics/shipments/{shipment_id}` devolve a projeção persistida. O contrato e os casos de teste estão em `contracts/query-v1`, idênticos aos do AWS-001.

@@ -6,6 +6,8 @@ locals {
   backend_audience    = "api://${var.backend_client_id}"
   submit_operation    = "submit-shipment-event"
   query_operation     = "get-shipment"
+  history_operation   = "get-shipment-events"
+  list_operation      = "list-shipments"
   tags = {
     program             = "ECEL"
     lab_id              = "azure-001"

@@ -25,3 +25,7 @@ backend.hcl
 .env.*
 *.pem
 local.settings.json
+
+# Frontend: dependências e build
+node_modules/
+dist/

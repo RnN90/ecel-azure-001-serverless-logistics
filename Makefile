@@ -100,3 +100,9 @@ release-package:
 		cd "$(CURDIR)"; \
 	done; \
 	sha256sum dist/ingestion-release.zip dist/consumer-release.zip dist/query-release.zip
+
+# Frontend: lockfile congelado, advisories, tipos, testes e build. Roda sem credenciais cloud.
+BUN ?= bun
+.PHONY: web
+web:
+	cd web && "$(BUN)" install --frozen-lockfile --ignore-scripts && "$(BUN)" audit && "$(BUN)" run check && "$(BUN)" test && "$(BUN)" run build

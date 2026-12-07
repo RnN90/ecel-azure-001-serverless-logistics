@@ -25,7 +25,7 @@ A ingestão responde 202 somente após a confirmação do Event Grid. Uma falha 
 `GET /logistics/shipments/{shipment_id}` usa o mesmo APIM e uma Function App Flex dedicada. O [contrato de consulta](../contracts/query-v1/README.md) é byte a byte o do AWS-001.
 
 - **Autorização por operação.** A policy reconhece quatro operações: `submit-shipment-event` exige `Shipment.Submit`; `get-shipment`, `get-shipment-events` e `list-shipments` exigem `Shipment.Read`. Tenant e audience são os mesmos. Qualquer outra operação recebe 403, inclusive uma criada sem alterar a policy.
-- **Identidade.** A Function `query` tem uma role Cosmos própria, só com `items/read` e `executeQuery` no container, e a role `metadata` existente na conta. O Cosmos não separa projeção e recibos do mesmo container: o código faz apenas o point read de `projection` e a query da listagem.
+- **Identidade.** A Function `query` tem uma role Cosmos própria, só com `items/read`, `executeQuery` e `readChangeFeed` no container, sem escrita, e a role `metadata` existente na conta. A Microsoft [exige as duas últimas](https://learn.microsoft.com/azure/cosmos-db/nosql/reference-data-plane-security) para queries pelo SDK; o código não lê o change feed. O Cosmos não separa projeção e recibos do mesmo container: o código faz apenas o point read de `projection` e a query da listagem.
 - **Backend.** Easy Auth restrito à identidade do APIM, storage e rede iguais aos da ingestão.
 - **Ordenação.** A Function é criada depois da consumer, na mesma subnet. As operações são criadas uma por vez, depois de toda a API do módulo, e excluídas antes dela, para evitar o 412 do APIM.
 - **Consistência.** A conta usa Session, e a consulta não compartilha a sessão da consumidora: uma leitura pode devolver um estado anterior por um instante.
@@ -60,7 +60,7 @@ O [contrato de coleções](../contracts/collections-v1/README.md) é byte a byte
 | Ingestão (system-assigned) | `EventGrid Data Sender` | Topic do LAB |
 | Event Grid topic (system-assigned) | `Azure Service Bus Data Sender` e `Storage Blob Data Contributor` | Queue `shipments` e container de dead-letter |
 | Consumidora (system-assigned) | `Azure Service Bus Data Receiver` e roles Cosmos customizadas (metadata e escrita) | Queue `shipments`, conta (metadata) e container `shipments` |
-| Consulta (system-assigned) | Roles Cosmos customizadas (metadata, `items/read` e `executeQuery`) | Conta (metadata) e container `shipments` |
+| Consulta (system-assigned) | Roles Cosmos customizadas (metadata, `items/read`, `executeQuery` e `readChangeFeed`) | Conta (metadata) e container `shipments` |
 | Funções (system-assigned) | `Monitoring Metrics Publisher` | Application Insights do LAB |
 | Storage de cada Function (user-assigned) | `Storage Blob Data Owner` | Storage de runtime da própria Function |
 

@@ -25,7 +25,8 @@ module "query" {
   }
 }
 
-# Point read e a query da listagem, sem change feed ou escrita. A metadata vem da role já existente da conta.
+# Point read e a query da listagem, sem escrita. Queries pelo SDK exigem executeQuery e readChangeFeed juntos
+# (learn.microsoft.com/azure/cosmos-db/nosql/reference-data-plane-security); o código não lê o change feed. A metadata vem da role já existente da conta.
 resource "azurerm_cosmosdb_sql_role_definition" "reader" {
   name                = "${local.prefix}-db-shipment-reader"
   resource_group_name = local.resource_group_name
@@ -37,6 +38,7 @@ resource "azurerm_cosmosdb_sql_role_definition" "reader" {
     data_actions = [
       "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/executeQuery",
       "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/items/read",
+      "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/readChangeFeed",
     ]
   }
 }

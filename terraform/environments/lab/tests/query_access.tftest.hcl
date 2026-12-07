@@ -23,8 +23,8 @@ run "query_is_read_only" {
   command = plan
 
   assert {
-    condition     = toset(one(azurerm_cosmosdb_sql_role_definition.reader.permissions).data_actions) == toset(["Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/executeQuery", "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/items/read"])
-    error_message = "A role da consulta só lê itens e executa queries."
+    condition     = toset(one(azurerm_cosmosdb_sql_role_definition.reader.permissions).data_actions) == toset(["Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/executeQuery", "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/items/read", "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/readChangeFeed"])
+    error_message = "A role da consulta só tem as ações de leitura exigidas pelo point read e pela query do SDK."
   }
 
   assert {

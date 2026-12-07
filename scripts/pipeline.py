@@ -24,7 +24,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 LAB = ROOT / "terraform/environments/lab"
-APPS = ("ingestion", "consumer")
+APPS = ("ingestion", "consumer", "query")
 TERRAFORM_VERSION = "1.15.8"
 REGION = "eastus2"
 LAB_GROUP = "rg-ecel-azure001-lab"
@@ -648,7 +648,7 @@ def plan_diff(show: dict[str, Any], comparison: str) -> str:
             if not re.fullmatch(r'[A-Za-z0-9_.\[\]"…-]+', address):
                 address = "(endereço omitido)"
             # Estes índices são literais na configuração do LAB.
-            if item.get("index") in ("scm", "ftp", "ingestion", "consumer"):
+            if item.get("index") in ("scm", "ftp", "metadata", "reader", *APPS):
                 address = address.replace('["…"]', f'["{item["index"]}"]', 1)
             changed = paths(
                 change.get("before"), change.get("after"), change.get("after_unknown")
@@ -997,7 +997,7 @@ def main(argv: list[str] | None = None) -> int:
     who.add_argument("--role", choices=sorted(IDENTITIES), required=True)
     who.add_argument("--account", type=Path, required=True)
     access = sub.add_parser("access-check")
-    access.add_argument("--app", choices=("ingestion", "consumer"), required=True)
+    access.add_argument("--app", choices=APPS, required=True)
     access.add_argument("--site", type=Path, required=True)
     access.add_argument("--web", type=Path, required=True)
     access.add_argument("--settings", type=Path, required=True)

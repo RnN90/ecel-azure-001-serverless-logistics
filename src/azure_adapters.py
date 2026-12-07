@@ -8,7 +8,7 @@ from time import sleep
 from typing import Any
 
 from contract import ShipmentEvent
-from logistics import Document, Operation, StoreError, envelope
+from logistics import PROJECTION, Document, Operation, StoreError, envelope
 
 
 @lru_cache
@@ -121,3 +121,39 @@ def shipment_store() -> CosmosStore:
             os.environ["COSMOS_CONTAINER"],
         )
     )
+
+
+@lru_cache
+def query_container() -> Any:
+    """Cliente da consulta: timeouts curtos e um retry de 429, para o 503 do contrato sair em segundos."""
+    from azure.cosmos import CosmosClient
+    from azure.identity import ManagedIdentityCredential
+
+    client = CosmosClient(
+        os.environ["COSMOS_ENDPOINT"],
+        ManagedIdentityCredential(retry_total=1, connection_timeout=2, read_timeout=5),
+        connection_timeout=2,
+        read_timeout=3,
+        retry_total=0,
+        retry_throttle_total=1,
+        retry_throttle_backoff_max=2,
+        consistency_level="Session",
+    )
+    return client.get_database_client(
+        os.environ["COSMOS_DATABASE"]
+    ).get_container_client(os.environ["COSMOS_CONTAINER"])
+
+
+def read_projection(shipment_id: str) -> Document | None:
+    """Point read da projeção. Só o item ausente é None: database ou container ausente (substatus) é falha."""
+    from azure.cosmos.exceptions import CosmosResourceNotFoundError
+
+    try:
+        value: Document = query_container().read_item(
+            item=PROJECTION, partition_key=shipment_id, timeout=5
+        )
+    except CosmosResourceNotFoundError as error:
+        if error.sub_status:
+            raise
+        return None
+    return value

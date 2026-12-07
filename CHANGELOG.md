@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Consulta de remessas (Phase 02.2.2)
+
+- **Funcionalidade.** `GET /logistics/shipments/{shipment_id}` devolve a projeção persistida. O contrato e os casos de teste estão em `contracts/query-v1`, idênticos aos do AWS-001.
+- **Infraestrutura.** Function App Flex `query` pelo `function-app-flex`, role Cosmos de leitura, dois assignments e a operação no APIM existente: de 44 para 58 recursos. O catálogo continua no v0.2.0.
+- **Autorização.** A policy do APIM exige `Shipment.Submit` no envio e `Shipment.Read` na consulta, e recusa com 403 qualquer operação não reconhecida. A app role `Shipment.Read` é criada na unidade administrativa `applications`.
+- **Pipeline.** Pacote, OneDeploy, access-check e aceite incluem a Function `query`. O aceite exige 401 no acesso direto e no APIM sem token.
+- **Exceção existente.** A nova storage de runtime é a terceira instância de `AVD-AZU-0010` do módulo, com a mesma validade (28/12/2026).
+- **Preservado.** Contrato de eventos v1, ingestão e consumidora não mudam.
+- **Backlog.** Histórico de eventos e listagem de remessas, com os pré-requisitos no contrato de consulta.
+
 ### Gate secrets alinhado à RS-003 (ECEL-FND-013)
 
 - **Decisão.** O owner autorizou em 05/12/2026 o mesmo tratamento homologado no AWS-001 e no ecel-modules:

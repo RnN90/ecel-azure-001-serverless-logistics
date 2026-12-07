@@ -101,7 +101,7 @@ jobs:
           CAPACITY_ACCEPTANCE_SHA256: ${{ secrets.CAPACITY_ACCEPTANCE_SHA256 }}
         run: |
           bundle="$ECEL_WORK/bundle"; mkdir -m 700 "$bundle"
-          cp dist/ingestion-release.zip dist/consumer-release.zip "$bundle/"
+          cp dist/ingestion-release.zip dist/consumer-release.zip dist/query-release.zip "$bundle/"
           python3 -B scripts/pipeline.py tfvars --out "$ECEL_WORK/lab.tfvars.json"
           terraform -chdir="$LAB_DIR" plan -lock=true -var-file="$ECEL_WORK/lab.tfvars.json" -out="$bundle/tfplan" \
             > "$ECEL_WORK/plan.log" 2>&1 || { if grep -q '╷' "$ECEL_WORK/plan.log"; then sed -n '/╷/,$p' "$ECEL_WORK/plan.log"; else tail -n 30 "$ECEL_WORK/plan.log"; fi; exit 1; }
@@ -116,12 +116,12 @@ jobs:
           bundle="$ECEL_WORK/bundle"
           python3 -B scripts/pipeline.py manifest --kind apply --plan "$bundle/tfplan" --packages "$bundle" \
             --summary "$bundle/summary.md" > "$bundle/manifest.json"
-          tar -C "$bundle" -cf "$ECEL_WORK/bundle.tar" tfplan ingestion-release.zip consumer-release.zip manifest.json summary.md
+          tar -C "$bundle" -cf "$ECEL_WORK/bundle.tar" tfplan ingestion-release.zip consumer-release.zip query-release.zip manifest.json summary.md
           sha=$(sha256sum "$ECEL_WORK/bundle.tar" | cut -d' ' -f1)
           key="azure-001/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/apply.tar"
           # Origem do OneDeploy: os pacotes do bundle, no mesmo container WORM (imutáveis, sem sobrescrita).
           # O apply só publica se o blob for idêntico ao pacote do bundle aprovado.
-          for app in ingestion consumer; do
+          for app in ingestion consumer query; do
             az storage blob upload --auth-mode login --account-name "$TF_STATE_ACCOUNT" --container-name "$BUNDLE_CONTAINER" \
               --name "azure-001/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/$app-release.zip" --file "$bundle/$app-release.zip" \
               --overwrite false --only-show-errors --output none
@@ -170,7 +170,7 @@ jobs:
           echo "$BUNDLE_SHA256  $ECEL_WORK/bundle.tar" | sha256sum -c --quiet
           bundle="$ECEL_WORK/bundle"; mkdir -m 700 "$bundle"
           tar -C "$bundle" --no-same-owner --no-same-permissions -xf "$ECEL_WORK/bundle.tar" \
-            tfplan ingestion-release.zip consumer-release.zip manifest.json summary.md
+            tfplan ingestion-release.zip consumer-release.zip query-release.zip manifest.json summary.md
           python3 -B scripts/pipeline.py verify --kind apply --manifest "$bundle/manifest.json" \
             --plan "$bundle/tfplan" --packages "$bundle" --summary "$bundle/summary.md"
           # O resumo aprovado precisa corresponder ao plan que será aplicado (regenerado aqui, comparado byte a byte).
@@ -191,7 +191,7 @@ jobs:
           terraform -chdir="$LAB_DIR" output -json function_names > "$ECEL_WORK/functions.json"
           terraform -chdir="$LAB_DIR" output -json host_storage > "$ECEL_WORK/host-storage.json"
           evidence="$ECEL_WORK/onedeploy-route.jsonl"; : > "$evidence"
-          for app in ingestion consumer; do
+          for app in ingestion consumer query; do
             name=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$ECEL_WORK/functions.json" "$app")
             site=$(az functionapp show --resource-group "$LAB_GROUP" --name "$name" --query id --output tsv --only-show-errors)
             az resource show --ids "$site" --query '{publicNetworkAccess:properties.publicNetworkAccess,httpsOnly:properties.httpsOnly}' --output json --only-show-errors > "$ECEL_WORK/site.json"
@@ -206,7 +206,7 @@ jobs:
             scm=$(az resource show --ids "$site/basicPublishingCredentialsPolicies/scm" --query properties.allow --output tsv --only-show-errors)
             ftp=$(az resource show --ids "$site/basicPublishingCredentialsPolicies/ftp" --query properties.allow --output tsv --only-show-errors)
             [[ "$scm" == false && "$ftp" == false ]] || { echo "$app: autenticação básica habilitada" >&2; exit 3; }
-            case "$app" in ingestion) functions=ingest ;; consumer) functions=consume ;; esac
+            case "$app" in ingestion) functions=ingest ;; consumer) functions=consume ;; query) functions=query ;; esac
             # OneDeploy via ARM: User Delegation SAS do blob exato, espera limitada da
             # permissão no data plane, sondas de escopo, operação assíncrona até o estado final e indexação.
             python3 -B scripts/onedeploy.py publish --app "$app" --site-id "$site" \
@@ -305,9 +305,11 @@ jobs:
         run: |
           terraform -chdir="$LAB_DIR" output -json function_names > "$ECEL_WORK/functions.json"
           terraform -chdir="$LAB_DIR" output -raw shipment_api > "$ECEL_WORK/api.url"
+          terraform -chdir="$LAB_DIR" output -raw query_api > "$ECEL_WORK/query.url"
           status() { curl -sS -o /dev/null -w '%{http_code}' --max-time 20 -X POST -H 'Content-Type: application/json' --data '{}' "$1"; }
+          read_status() { curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "$1"; }
           failed=0
-          for app in ingestion consumer; do
+          for app in ingestion consumer query; do
             name=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$ECEL_WORK/functions.json" "$app")
             if ! site=$(az resource show --resource-group "$LAB_GROUP" --name "$name" \
               --resource-type Microsoft.Web/sites --api-version 2024-11-01 \
@@ -323,8 +325,12 @@ jobs:
               failed=3
               continue
             fi
-            case "$app" in ingestion) expected=401 ;; consumer) expected=403 ;; esac
-            code=$(status "https://$host/api/shipments/events") || code=000
+            case "$app" in ingestion|query) expected=401 ;; consumer) expected=403 ;; esac
+            if [[ "$app" == query ]]; then
+              code=$(read_status "https://$host/api/shipments/acceptance-probe") || code=000
+            else
+              code=$(status "https://$host/api/shipments/events") || code=000
+            fi
             echo "$app Running. HTTP direto $code (esperado $expected)." | tee -a "$GITHUB_STEP_SUMMARY"
             if [[ "$code" != "$expected" ]]; then
               echo "::error title=Aceite Azure Functions::$app retornou HTTP $code no acesso direto, esperado $expected."
@@ -335,6 +341,12 @@ jobs:
           echo "APIM sem token HTTP $code (esperado 401)." | tee -a "$GITHUB_STEP_SUMMARY"
           if [[ "$code" != 401 ]]; then
             echo "::error title=Aceite APIM::A chamada sem token retornou HTTP $code, esperado 401."
+            failed=3
+          fi
+          code=$(read_status "$(cat "$ECEL_WORK/query.url")/acceptance-probe") || code=000
+          echo "APIM consulta sem token HTTP $code (esperado 401)." | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ "$code" != 401 ]]; then
+            echo "::error title=Aceite APIM::A consulta sem token retornou HTTP $code, esperado 401."
             failed=3
           fi
           exit "$failed"

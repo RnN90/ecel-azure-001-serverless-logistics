@@ -4,6 +4,8 @@ locals {
   suffix              = substr(sha256(lower(var.subscription_id)), 0, 10)
   prefix              = "ecelaz001-${local.suffix}"
   backend_audience    = "api://${var.backend_client_id}"
+  submit_operation    = "submit-shipment-event"
+  query_operation     = "get-shipment"
   tags = {
     program             = "ECEL"
     lab_id              = "azure-001"
@@ -135,7 +137,11 @@ resource "azurerm_role_assignment" "receiver" {
 }
 
 resource "azurerm_role_assignment" "monitoring" {
-  for_each = { ingestion = module.ingestion.principal_id, consumer = module.consumer.principal_id }
+  for_each = {
+    ingestion = module.ingestion.principal_id
+    consumer  = module.consumer.principal_id
+    query     = module.query.principal_id
+  }
 
   scope                = module.monitoring.application_insights_id
   role_definition_name = "Monitoring Metrics Publisher"

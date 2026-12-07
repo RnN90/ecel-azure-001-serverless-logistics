@@ -3,7 +3,7 @@ output "shipment_api" {
 }
 
 output "query_api" {
-  description = "URL base da consulta; acrescentar o shipment_id."
+  description = "URL da listagem e base das consultas por remessa."
   value       = "${module.api.gateway_url}/logistics/shipments"
 }
 

@@ -27,6 +27,8 @@ module "api" {
     backend_audience  = local.backend_audience
     submit_operation  = local.submit_operation
     query_operation   = local.query_operation
+    history_operation = local.history_operation
+    list_operation    = local.list_operation
     query_backend_url = "https://${module.query.hostname}/api"
   })
 

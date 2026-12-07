@@ -25,7 +25,7 @@ module "query" {
   }
 }
 
-# Point read sem query, change feed ou escrita. A metadata vem da role já existente da conta.
+# Point read e a query da listagem, sem change feed ou escrita. A metadata vem da role já existente da conta.
 resource "azurerm_cosmosdb_sql_role_definition" "reader" {
   name                = "${local.prefix}-db-shipment-reader"
   resource_group_name = local.resource_group_name
@@ -34,7 +34,10 @@ resource "azurerm_cosmosdb_sql_role_definition" "reader" {
   assignable_scopes   = [module.shipments.account_id]
 
   permissions {
-    data_actions = ["Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/items/read"]
+    data_actions = [
+      "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/executeQuery",
+      "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/items/read",
+    ]
   }
 }
 
@@ -69,4 +72,35 @@ resource "azurerm_api_management_api_operation" "query" {
   }
 
   depends_on = [module.api]
+}
+
+# Em sequência pelo mesmo motivo: uma mutação por vez na API.
+resource "azurerm_api_management_api_operation" "history" {
+  operation_id        = local.history_operation
+  api_name            = "logistics"
+  api_management_name = module.api.name
+  resource_group_name = local.resource_group_name
+  display_name        = "Get shipment events"
+  method              = "GET"
+  url_template        = "/shipments/{shipment_id}/events"
+
+  template_parameter {
+    name     = "shipment_id"
+    type     = "string"
+    required = true
+  }
+
+  depends_on = [azurerm_api_management_api_operation.query]
+}
+
+resource "azurerm_api_management_api_operation" "list" {
+  operation_id        = local.list_operation
+  api_name            = "logistics"
+  api_management_name = module.api.name
+  resource_group_name = local.resource_group_name
+  display_name        = "List shipments"
+  method              = "GET"
+  url_template        = "/shipments"
+
+  depends_on = [azurerm_api_management_api_operation.history]
 }

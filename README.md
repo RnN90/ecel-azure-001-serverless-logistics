@@ -39,7 +39,7 @@ flowchart LR
     QRY -->|point read| DB
 ```
 
-O APIM valida o token Entra do cliente com a app role da operação (`Shipment.Submit` no envio, `Shipment.Read` na consulta) e chama a Function correspondente com Managed Identity. O Easy Auth da Function aceita somente o principal da APIM. A ingestão valida o corpo de até 4 KiB, publica um CloudEvent no Event Grid e responde 202 após a confirmação. O Service Bus entrega uma mensagem por invocação à consumidora, que não tem ingresso público. A consumidora grava recibo e projeção num transactional batch, na partição da remessa, com ETag contra escrita concorrente. Gap, conflito e falha inconclusiva deixam a mensagem para reprocessamento e eventual DLQ.
+O APIM valida o token Entra do cliente com a app role da operação (`Shipment.Submit` no envio, `Shipment.Read` nas consultas) e chama a Function correspondente com Managed Identity. O Easy Auth da Function aceita somente o principal da APIM. A ingestão valida o corpo de até 4 KiB, publica um CloudEvent no Event Grid e responde 202 após a confirmação. O Service Bus entrega uma mensagem por invocação à consumidora, que não tem ingresso público. A consumidora grava recibo e projeção num transactional batch, na partição da remessa, com ETag contra escrita concorrente. Gap, conflito e falha inconclusiva deixam a mensagem para reprocessamento e eventual DLQ.
 
 O nome e o hostname do APIM mudam a cada ciclo (`terraform_data.cycle`). Para chamar a API, inclusive nos exercícios hands-on, use sempre o output do ciclo corrente: `terraform -chdir=terraform/environments/lab output -raw shipment_api`.
 
@@ -94,6 +94,8 @@ for event in example in-transit delivered; do
   call -H 'Content-Type: application/json' --data-binary "@contracts/v1/$event.json" "$API/shipments/events"
   call "$API/shipments/shipment-001"   # repetir com backoff até a sequence esperada
 done
+call "$API/shipments/shipment-001/events"   # histórico
+call "$API/shipments?limit=2"                # listagem; continuar com &next_token=<valor devolvido>
 ```
 
 `$API` é `https://<apim>.azure-api.net/logistics` do ciclo corrente. O aceite exige `CREATED`, `IN_TRANSIT` e `DELIVERED`, nesta ordem, 404 para uma remessa inexistente e 400 para um identificador inválido. Para demonstrar o isolamento, um token só com `Shipment.Read` recebe 401 no envio, e um token só com `Shipment.Submit` recebe 401 na consulta. Depois de mudar uma atribuição, obtenha um token novo.

@@ -23,8 +23,8 @@ run "query_is_read_only" {
   command = plan
 
   assert {
-    condition     = toset(one(azurerm_cosmosdb_sql_role_definition.reader.permissions).data_actions) == toset(["Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/items/read"])
-    error_message = "A role da consulta só lê itens."
+    condition     = toset(one(azurerm_cosmosdb_sql_role_definition.reader.permissions).data_actions) == toset(["Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/executeQuery", "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/items/read"])
+    error_message = "A role da consulta só lê itens e executa queries."
   }
 
   assert {
@@ -39,5 +39,13 @@ run "query_is_read_only" {
       azurerm_api_management_api_operation.query.operation_id == "get-shipment"
     )
     error_message = "A consulta é a operação GET reconhecida pela policy."
+  }
+
+  assert {
+    condition = [
+      for operation in [azurerm_api_management_api_operation.history, azurerm_api_management_api_operation.list] :
+      "${operation.operation_id} ${operation.method} ${operation.url_template}"
+    ] == ["get-shipment-events GET /shipments/{shipment_id}/events", "list-shipments GET /shipments"]
+    error_message = "Histórico e listagem são as operações GET reconhecidas pela policy."
   }
 }

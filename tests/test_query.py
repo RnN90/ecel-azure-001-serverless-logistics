@@ -51,12 +51,15 @@ def deliver(database, names):
 
 @pytest.fixture
 def query(monkeypatch):
-    options = {}
+    routes = {}
 
     class FunctionApp:
         def route(self, **values):
-            options.update(values)
-            return lambda function: function
+            def register(function):
+                routes[function.__name__] = values
+                return function
+
+            return register
 
     functions = ModuleType("azure.functions")
     functions.FunctionApp = FunctionApp
@@ -77,12 +80,18 @@ def query(monkeypatch):
     )
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
-    assert options["route"] == "shipments/{shipment_id}"
-    assert options["methods"] == ["GET"]
+    assert {name: route["route"] for name, route in routes.items()} == {
+        "query": "shipments/{shipment_id}",
+        "history": "shipments/{shipment_id}/events",
+        "listing": "shipments",
+    }
+    assert all(route["methods"] == ["GET"] for route in routes.values())
 
-    def call(container, **route_params):
+    def call(container, function="query", raw_query="", **route_params):
         monkeypatch.setattr(azure_adapters, "query_container", lambda: container)
-        return module.query(SimpleNamespace(route_params=route_params))
+        url = "https://example.invalid/api/shipments" + (raw_query and "?" + raw_query)
+        request = SimpleNamespace(route_params=route_params, url=url)
+        return getattr(module, function)(request)
 
     return call
 
@@ -172,7 +181,9 @@ def test_policy_authorizes_each_operation_by_its_own_role():
         )
     assert branches == {
         '@(context.Operation.Id == "${submit_operation}")': (["Shipment.Submit"], []),
-        '@(context.Operation.Id == "${query_operation}")': (
+        '@(context.Operation.Id == "${query_operation}" || '
+        'context.Operation.Id == "${history_operation}" || '
+        'context.Operation.Id == "${list_operation}")': (
             ["Shipment.Read"],
             [{"base-url": "${query_backend_url}"}],
         ),
@@ -196,8 +207,10 @@ def test_query_composition_is_isolated_and_serialized():
         "reader = { scope = module.shipments.data_scope, role = azurerm_cosmosdb_sql_role_definition.reader.id }",
         "principal_id = module.query.principal_id",
         # Operação depois da policy e da operação de envio; no destroy, antes delas.
-        "api_management_name = module.api.name",
         "depends_on = [module.api]",
+        # As demais operações, uma por vez.
+        "depends_on = [azurerm_api_management_api_operation.query]",
+        "depends_on = [azurerm_api_management_api_operation.history]",
     ):
         assert text.count(expected) == 1, expected
     for forbidden in ("writer_role_id", "azurerm_role_assignment", "scm_allowed_ip"):

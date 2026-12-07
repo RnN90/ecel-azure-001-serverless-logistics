@@ -8,7 +8,7 @@
           <required-claims><claim name="roles" match="any"><value>Shipment.Submit</value></claim></required-claims>
         </validate-azure-ad-token>
       </when>
-      <when condition="@(context.Operation.Id == "${query_operation}")">
+      <when condition="@(context.Operation.Id == "${query_operation}" || context.Operation.Id == "${history_operation}" || context.Operation.Id == "${list_operation}")">
         <validate-azure-ad-token tenant-id="${tenant_id}" failed-validation-httpcode="401">
           <audiences><audience>${ingress_audience}</audience></audiences>
           <required-claims><claim name="roles" match="any"><value>Shipment.Read</value></claim></required-claims>

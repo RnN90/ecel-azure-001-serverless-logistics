@@ -206,7 +206,7 @@ jobs:
             scm=$(az resource show --ids "$site/basicPublishingCredentialsPolicies/scm" --query properties.allow --output tsv --only-show-errors)
             ftp=$(az resource show --ids "$site/basicPublishingCredentialsPolicies/ftp" --query properties.allow --output tsv --only-show-errors)
             [[ "$scm" == false && "$ftp" == false ]] || { echo "$app: autenticação básica habilitada" >&2; exit 3; }
-            case "$app" in ingestion) functions=ingest ;; consumer) functions=consume ;; query) functions=query ;; esac
+            case "$app" in ingestion) functions=ingest ;; consumer) functions=consume ;; query) functions=history,listing,query ;; esac
             # OneDeploy via ARM: User Delegation SAS do blob exato, espera limitada da
             # permissão no data plane, sondas de escopo, operação assíncrona até o estado final e indexação.
             python3 -B scripts/onedeploy.py publish --app "$app" --site-id "$site" \
@@ -343,12 +343,14 @@ jobs:
             echo "::error title=Aceite APIM::A chamada sem token retornou HTTP $code, esperado 401."
             failed=3
           fi
-          code=$(read_status "$(cat "$ECEL_WORK/query.url")/acceptance-probe") || code=000
-          echo "APIM consulta sem token HTTP $code (esperado 401)." | tee -a "$GITHUB_STEP_SUMMARY"
-          if [[ "$code" != 401 ]]; then
-            echo "::error title=Aceite APIM::A consulta sem token retornou HTTP $code, esperado 401."
-            failed=3
-          fi
+          for path in /acceptance-probe /acceptance-probe/events ""; do
+            code=$(read_status "$(cat "$ECEL_WORK/query.url")$path") || code=000
+            echo "APIM GET /shipments$path sem token HTTP $code (esperado 401)." | tee -a "$GITHUB_STEP_SUMMARY"
+            if [[ "$code" != 401 ]]; then
+              echo "::error title=Aceite APIM::GET /shipments$path sem token retornou HTTP $code, esperado 401."
+              failed=3
+            fi
+          done
           exit "$failed"
       - name: Lifecycle, custo e handoff
         run: |

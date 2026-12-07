@@ -29,6 +29,14 @@ variable "ingress_client_id" {
     error_message = "Informe o UUID da app Entra aprovada para a API."
   }
 }
+variable "web_client_id" {
+  description = "App Entra pública (SPA) do frontend, sem secret."
+  type        = string
+  validation {
+    condition     = can(regex("^[0-9a-fA-F-]{36}$", var.web_client_id))
+    error_message = "Informe o UUID da app Entra aprovada para o frontend."
+  }
+}
 variable "max_instances_per_app" {
   description = "Máximo por app após quota Flex confirmada na assinatura."
   type        = number

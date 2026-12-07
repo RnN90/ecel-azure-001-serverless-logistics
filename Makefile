@@ -26,7 +26,7 @@ python-check:
 	$(PYTHON) -B -c 'import sys; assert (3, 13, 18) <= sys.version_info[:3] < (3, 14)'
 	$(PYTHON) -m ruff format --check $(PY_PATHS)
 	$(PYTHON) -m ruff check $(PY_PATHS)
-	$(PYTHON) -m mypy src scripts/package.py scripts/pipeline.py scripts/remote_modules.py scripts/secrets_gate.py
+	$(PYTHON) -m mypy src scripts/package.py scripts/pipeline.py scripts/frontend.py scripts/remote_modules.py scripts/secrets_gate.py
 	PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 $(PYTHON) -B -m pytest -q
 
 terraform-fmt:

@@ -159,6 +159,7 @@ def policy() -> ElementTree.Element:
 def test_policy_authorizes_each_operation_by_its_own_role():
     inbound = policy().find("inbound")
     assert [item.tag for item in inbound] == [
+        "cors",
         "base",
         "choose",
         "authentication-managed-identity",
@@ -188,6 +189,18 @@ def test_policy_authorizes_each_operation_by_its_own_role():
             [{"base-url": "${query_backend_url}"}],
         ),
     }
+
+
+def test_cors_comes_first_and_accepts_only_the_frontend():
+    """No preflight só o cors executa: sem token, sem backend e só para a origem exata do site."""
+    cors = policy().find("inbound")[0]
+    assert (cors.tag, cors.attrib) == ("cors", {"allow-credentials": "false"})
+    assert [item.text for item in cors.iter("origin")] == ["${web_origin}"]
+    assert [item.text for item in cors.iter("method")] == ["GET", "POST"]
+    assert [item.text for item in cors.iter("header")] == [
+        "authorization",
+        "content-type",
+    ]
 
 
 def test_policy_refuses_unknown_operations():

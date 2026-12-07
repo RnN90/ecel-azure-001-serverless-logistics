@@ -77,6 +77,7 @@ jobs:
           LAB_OWNER_EMAIL: ${{ secrets.LAB_OWNER_EMAIL }}
           BACKEND_CLIENT_ID: ${{ secrets.BACKEND_CLIENT_ID }}
           INGRESS_CLIENT_ID: ${{ secrets.INGRESS_CLIENT_ID }}
+          WEB_CLIENT_ID: ${{ secrets.WEB_CLIENT_ID }}
           PLATFORM_ACCEPTANCE_SHA256: ${{ secrets.PLATFORM_ACCEPTANCE_SHA256 }}
           CAPACITY_ACCEPTANCE_SHA256: ${{ secrets.CAPACITY_ACCEPTANCE_SHA256 }}
         run: |
@@ -104,7 +105,7 @@ jobs:
           rm -rf "$bundle" "$ECEL_WORK/bundle.tar" "$ECEL_WORK/lab.tfvars.json"
           { echo "key=$key"; echo "sha256=$sha"; } >> "$GITHUB_OUTPUT"
           echo "Bundle: $key SHA-256 $sha"
-          { echo; echo "Bundle: \`$key\` · SHA-256 \`$sha\`"; echo "Aprovar **lab-cleanup** somente se este resumo foi revisado."; } >> "$GITHUB_STEP_SUMMARY"
+          { echo; echo "Bundle: \`$key\` · SHA-256 \`$sha\`"; echo "Aprovar **lab-cleanup** somente se este resumo foi revisado e a redirect URI do ciclo foi removida (ecel-azure001-redirect clear)."; } >> "$GITHUB_STEP_SUMMARY"
 
   destroy:
     needs: destroy-plan

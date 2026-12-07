@@ -1,5 +1,10 @@
 <policies>
   <inbound>
+    <cors allow-credentials="false">
+      <allowed-origins><origin>${web_origin}</origin></allowed-origins>
+      <allowed-methods preflight-result-max-age="300"><method>GET</method><method>POST</method></allowed-methods>
+      <allowed-headers><header>authorization</header><header>content-type</header></allowed-headers>
+    </cors>
     <base />
     <choose>
       <when condition="@(context.Operation.Id == "${submit_operation}")">

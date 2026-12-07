@@ -107,8 +107,8 @@ def test_versions_and_module_sources_are_pinned() -> None:
     assert set(MODULES) == set(sources)
 
 
-def test_azapi_is_limited_to_the_flex_sites() -> None:
-    """AzAPI só nos Microsoft.Web/sites das Flex Functions, com API version fixada; o resto segue AzureRM."""
+def test_azapi_is_limited_to_the_flex_sites_and_static_web_app() -> None:
+    """AzAPI só nos sites das Flex Functions e na Static Web App, com API version fixada; o resto segue AzureRM."""
     consumed = [path for path in MODULES.values()] + [TERRAFORM / "environments/lab"]
     found = [
         (key, kind, name)
@@ -121,6 +121,8 @@ def test_azapi_is_limited_to_the_flex_sites() -> None:
             r'^resource\s+"(azapi_[a-z_]+)"\s+"([^"]+)"', path.read_text(), re.MULTILINE
         )
     ]
+    assert ("root", "azapi_resource", "web") in found
+    found.remove(("root", "azapi_resource", "web"))
     assert sorted(found) == sorted(
         (key, kind, name)
         for key in ("ingestion", "consumer", "query")

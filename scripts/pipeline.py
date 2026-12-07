@@ -25,6 +25,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 LAB = ROOT / "terraform/environments/lab"
 APPS = ("ingestion", "consumer", "query")
+WEB_FILES = ("web.zip", "web-manifest.json")
 TERRAFORM_VERSION = "1.15.8"
 REGION = "eastus2"
 LAB_GROUP = "rg-ecel-azure001-lab"
@@ -349,6 +350,7 @@ def tfvars(out: Path, environ: dict[str, str]) -> None:
         "owner_email": "LAB_OWNER_EMAIL",
         "backend_client_id": "BACKEND_CLIENT_ID",
         "ingress_client_id": "INGRESS_CLIENT_ID",
+        "web_client_id": "WEB_CLIENT_ID",
         "platform_acceptance_sha256": "PLATFORM_ACCEPTANCE_SHA256",
         "capacity_acceptance_sha256": "CAPACITY_ACCEPTANCE_SHA256",
     }
@@ -381,10 +383,10 @@ def bound(
     (account,) = require(environ, "TF_STATE_ACCOUNT")
     artifacts = {}
     if kind == "apply":
-        for app in APPS:
-            path = packages / f"{app}-release.zip"
+        for name in (*(f"{app}-release.zip" for app in APPS), *WEB_FILES):
+            path = packages / name
             if not path.is_file():
-                raise Refused("pacote de release ausente: " + path.name)
+                raise Refused("pacote de release ausente: " + name)
             artifacts[path.name] = sha256(path)
     return {
         "terraform_version": TERRAFORM_VERSION,
@@ -474,6 +476,11 @@ def plan_diff(show: dict[str, Any], comparison: str) -> str:
         "kind",
         "properties",
         "defaultHostName",
+        "defaultHostname",
+        "allowConfigFileUpdates",
+        "stagingEnvironmentPolicy",
+        "sku",
+        "tier",
         "serverFarmId",
         "httpsOnly",
         "clientCertEnabled",

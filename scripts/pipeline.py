@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.parse
 import urllib.request
 import zipfile
@@ -984,12 +985,100 @@ def generated_alerts(
     return targets
 
 
-def residuals(resources: list[dict[str, Any]]) -> dict[str, Any]:
-    """Recursos remanescentes no resource group do LAB; resíduo exige reconciliação humana."""
-    names = sorted(
-        f"{item.get('type')}/{masked(str(item.get('name')))}" for item in resources
+def has_insights(plan: dict[str, Any]) -> bool:
+    """Um Cleanup parcial anterior pode já ter excluído o Application Insights. A reconciliação ainda exige o RG vazio."""
+    return any(
+        item["address"] == "module.monitoring.azurerm_application_insights.this"
+        for item in plan.get("resource_changes", [])
     )
-    return {"residuals": names, "verdict": "FAIL" if names else "PASS"}
+
+
+SITE_TYPE = "Microsoft.Web/staticSites"
+SITE_API = "2024-11-01"
+
+
+def remove_site(
+    plan: dict[str, Any],
+    subscription: str,
+    run: Runner | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> str:
+    """Exclui a Static Web App do destroy plan aprovado e espera o NotFound da leitura direta, por até 15 min.
+
+    O AzAPI acompanha a exclusão em um endereço da assinatura, que a ci-deploy não lê (403 no Cleanup 47952311570).
+    Com o site já ausente, o DELETE do plan salvo recebe 204 ou 404, e o provider conclui sem essa consulta.
+    """
+    sites = [
+        item
+        for item in plan.get("resource_changes", [])
+        if item["address"] == "azapi_resource.web"
+        or str((item["change"].get("before") or {}).get("type", "")).startswith(
+            SITE_TYPE
+        )
+    ]
+    if not sites:
+        return "Static Web App fora do destroy plan: nada a excluir."
+    before = sites[0]["change"].get("before") or {}
+    name, target = str(before.get("name")), str(before.get("id"))
+    if (
+        len(sites) != 1
+        or sites[0]["address"] != "azapi_resource.web"
+        or sites[0]["change"]["actions"] != ["delete"]
+        or before.get("type") != f"{SITE_TYPE}@{SITE_API}"
+        or not re.fullmatch(r"[0-9a-f-]{36}", subscription)
+        or not re.fullmatch(r"ecelaz001-[0-9a-f]+-web", name)
+        or target
+        != f"/subscriptions/{subscription}/resourceGroups/{LAB_GROUP}/providers/{SITE_TYPE}/{name}"
+    ):
+        raise Refused("Static Web App do destroy plan fora do escopo do LAB")
+    if read_resource(target, run) is None:
+        return "Static Web App já ausente (NotFound na leitura direta)."
+    # az rest envia só o DELETE e não acompanha a operação.
+    request = (run or subprocess.run)(
+        [
+            "az",
+            "rest",
+            "--method",
+            "delete",
+            "--url",
+            f"https://management.azure.com{target}?api-version={SITE_API}",
+            "--output",
+            "none",
+            "--only-show-errors",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if request.returncode != 0:
+        raise Refused(
+            f"exclusão da Static Web App recusada (exit {request.returncode})"
+        )
+    for _ in range(60):
+        sleep(15)
+        if read_resource(target, run) is None:
+            return "Static Web App excluída (NotFound na leitura direta)."
+    raise Refused("Static Web App ainda existe após o prazo de exclusão")
+
+
+def residuals(
+    resources: list[dict[str, Any]], run: Runner | None = None
+) -> dict[str, Any]:
+    """Recursos remanescentes no resource group do LAB; resíduo exige reconciliação humana.
+
+    O índice do ARM pode listar um recurso já excluído (Static Web App, mais de 7 min em 08/12/2026). Só o NotFound da
+    leitura direta o desconsidera. Qualquer outro erro, inclusive 403, recusa.
+    """
+    names: list[str] = []
+    absent: list[str] = []
+    for item in resources:
+        name = f"{item.get('type')}/{masked(str(item.get('name')))}"
+        (absent if read_resource(str(item["id"]), run) is None else names).append(name)
+    return {
+        "residuals": sorted(names),
+        "listed_but_absent": sorted(absent),
+        "verdict": "FAIL" if names else "PASS",
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1035,6 +1124,7 @@ def main(argv: list[str] | None = None) -> int:
     alerts.add_argument("--plan", type=Path, required=True)
     alerts.add_argument("--resources", type=Path, required=True)
     alerts.add_argument("--final", action="store_true")
+    sub.add_parser("remove-site").add_argument("--plan", type=Path, required=True)
     gone = sub.add_parser("confirm-absent")
     gone.add_argument("--id", required=True)
     args = parser.parse_args(argv)
@@ -1124,13 +1214,21 @@ def main(argv: list[str] | None = None) -> int:
                 isinstance(item, str) for item in resources
             ):
                 raise Refused("alertas gerados: inventário do RG inválido")
-            if args.final:
+            if not has_insights(plan):
+                print(
+                    "Application Insights fora do destroy plan: alertas conferidos só na reconciliação.",
+                    file=sys.stderr,
+                )
+            elif args.final:
                 confirm_removed(plan, resources)
             else:
                 for target in generated_alerts(
                     plan, resources, *alerts_inventory(plan, resources)
                 ):
                     print(target)
+        elif args.command == "remove-site":
+            (subscription,) = require(environ, "ARM_SUBSCRIPTION_ID")
+            print(remove_site(json.loads(args.plan.read_text()), subscription))
         elif args.command == "confirm-absent":
             if read_resource(args.id) is not None:
                 raise Refused(f"{described(args.id)} continua existindo")

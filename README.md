@@ -100,6 +100,10 @@ call "$API/shipments?limit=2"                # listagem; continuar com &next_tok
 
 `$API` é `https://<apim>.azure-api.net/logistics` do ciclo corrente. O aceite exige `CREATED`, `IN_TRANSIT` e `DELIVERED`, nesta ordem, 404 para uma remessa inexistente e 400 para um identificador inválido. Para demonstrar o isolamento, um token só com `Shipment.Read` recebe 401 no envio, e um token só com `Shipment.Submit` recebe 401 na consulta. Depois de mudar uma atribuição, obtenha um token novo.
 
+## Exercícios hands-on
+
+Oito exercícios de engenharia cloud, com guias, dicas e soluções: [matriz e preparação](docs/exercises/README.md). Os guias aguardam validação no próximo ciclo do LAB.
+
 ## CI/CD
 
 O LAB segue o modelo Pipeline-Driven Infrastructure Deployment ([ADR-002](docs/decisions/002-pipeline-driven-deployment.md)): plan, apply e destroy oficiais acontecem somente no GitHub Actions.

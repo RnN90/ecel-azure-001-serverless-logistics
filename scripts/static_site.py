@@ -165,7 +165,9 @@ def prepare(out: Path) -> str:
         raise Refused(
             f"cliente sem a recusa esperada (exit {code})\n{sanitized(output, key)}"
         )
-    return f"PASS: {CLIENT} {CLIENT_SHA256} executado como nobody, chave inválida recusada"
+    return (
+        f"PASS: {CLIENT} {CLIENT_SHA256} executado como nobody, chave inválida recusada"
+    )
 
 
 def session() -> onedeploy.Arm:

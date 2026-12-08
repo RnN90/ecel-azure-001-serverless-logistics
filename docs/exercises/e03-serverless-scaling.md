@@ -4,7 +4,7 @@
 
 ## Objetivo de aprendizagem
 
-Medir cold start e processamento assíncrono, entender o que limita a escala e decidir com números se vale pagar por instâncias sempre prontas.
+Separar espera e processamento, reunir evidências de cold start, entender o que limita a escala e decidir com números se vale pagar por instâncias sempre prontas.
 
 ## Contexto
 
@@ -16,27 +16,52 @@ Descubra onde o tempo é gasto, meça e recomende: manter como está ou pagar pa
 
 ## Atividades
 
-### 1. Diagnóstico: provocar e medir (10 min)
+### 1. Diagnóstico: onde o tempo foi gasto (12 min)
 
-1. No frontend, crie a remessa `E03-<seu nome>-001`. Se o LAB estava parado, este evento deve encontrar a plataforma fria.
+1. No frontend, crie a remessa `E03-<seu nome>-001`, de preferência com o LAB parado há vários minutos.
 2. Assim que ela for confirmada, registre **Em trânsito** e depois **Entregue**.
 3. Espere cerca de 3 minutos pela telemetria. Enquanto isso, faça a atividade 2.
 4. No Portal, abra o Log Analytics workspace do LAB, em **Logs**, e execute:
 
 ```kusto
-AppTraces
-| where TimeGenerated > ago(1h) and Message startswith "{"
-| extend m = parse_json(Message)
-| extend outcome = tostring(m.outcome), remessa = tostring(m.shipment_id), evento = tostring(m.event_id)
-| where remessa startswith "E03-"
-| summarize aceito = minif(TimeGenerated, outcome == "accepted"), aplicado = minif(TimeGenerated, outcome == "applied") by remessa, evento
-| extend segundos = round((aplicado - aceito) / 1s, 1)
+let T = AppTraces
+| where TimeGenerated > ago(1h)
+| extend m = iff(Message startswith "{", parse_json(Message), dynamic(null));
+let Aceites = T
+| where tostring(m.outcome) == "accepted" and tostring(m.shipment_id) startswith "E03-"
+| summarize aceito = min(TimeGenerated) by evento = tostring(m.event_id);
+T
+| where AppRoleName endswith "-out" and isnotempty(OperationId)
+| summarize evento = take_anyif(tostring(m.event_id), tostring(m.outcome) == "applied"),
+    enfileirado = minif(todatetime(extract(@"EnqueuedTimeUtc: ([^,\s]+)", 1, Message)), Message has "EnqueuedTimeUtc"),
+    inicio = minif(TimeGenerated, Message startswith "Executing 'Functions.consume'"),
+    fim = maxif(TimeGenerated, Message startswith "Executed 'Functions.consume'"),
+    instancia = take_any(AppRoleInstance) by OperationId
+| join kind=inner Aceites on evento
+| project evento, aceito, entrega_s = (enfileirado - aceito) / 1s, espera_s = (inicio - enfileirado) / 1s,
+    processamento_s = (fim - inicio) / 1s, total_s = (fim - aceito) / 1s, instancia
 | order by aceito asc
 ```
 
-Compare o primeiro evento com os outros. O tempo medido inclui a espera pelo início da Function de ingestão?
+| Medida | De → até |
+| --- | --- |
+| Entrega | Aceite na ingestão → chegada à fila |
+| Espera na fila | Chegada à fila → início da execução |
+| Processamento | Início → fim da execução |
+| Latência end-to-end | Clique do usuário → confirmação na tela. Inclui a ingestão e as consultas do frontend, fora de `total_s` |
 
-### 2. Observação: limites configurados (5 min)
+5. Uma espera longa **não prova** cold start: fila cheia, limite de instâncias ou falha de conexão têm o mesmo efeito. Procure evidência da instância:
+
+```kusto
+AppTraces
+| where TimeGenerated > ago(1d) and AppRoleName endswith "-out"
+| summarize primeiro_registro = min(TimeGenerated) by AppRoleInstance
+| order by primeiro_registro desc
+```
+
+A instância que processou o primeiro evento surgiu antes ou depois de ele entrar na fila? Confira também a métrica **Automatic Scaling Instance Count** da Function App e as mensagens ativas da fila. Classifique o cold start como **sustentado**, **refutado** ou **inconclusivo**.
+
+### 2. Observação: limites configurados (4 min)
 
 Preencha a tabela com o Portal (Function App, **Settings**, **Scale and concurrency**) e o código:
 
@@ -49,7 +74,7 @@ Preencha a tabela com o Portal (Function App, **Settings**, **Scale and concurre
 
 Quantas mensagens a consumidora processa ao mesmo tempo, no máximo?
 
-### 3. Configuração: limitar a escala com segurança (5 min)
+### 3. Configuração: limitar a escala com segurança (4 min)
 
 Na cópia local, em `terraform/environments/lab`:
 
@@ -73,7 +98,7 @@ Faça a recomendação em até três frases e diga qual número do negócio muda
 
 ## Intervenção no Portal
 
-**Ligar uma instância always ready na consumidora e repetir a medição.** Está **indisponível hoje**, e a recomendação é adiar: a permissão de escala também permite agir com a identidade que grava no Cosmos DB. Se for liberada, substitui a atividade 3:
+**Ligar uma instância always ready na consumidora e repetir a medição.** Está **adiada**: a permissão de escala também permite agir com a identidade que grava no Cosmos DB. Se for liberada, substitui a atividade 3:
 
 1. Em **Scale and concurrency**, defina 1 instância always ready para a function `consume`.
 2. Com a plataforma parada há alguns minutos, envie um evento e compare o tempo com o da atividade 1.
@@ -101,14 +126,15 @@ GB-s = memória em GB × segundos. O Flex Consumption cobra no mínimo 1 s por e
 
 ## Evidências
 
-- Resultado da consulta, com o primeiro evento e os seguintes.
+- Tabela de tempos do primeiro evento e dos seguintes, com a conclusão sobre cold start.
 - Tabela de limites e o máximo de mensagens simultâneas.
 - Respostas da atividade 3.
 - Cálculo em GB-s e em USD, com a recomendação.
 
 ## Critérios para o Assessment futuro
 
-- A medição separa o tempo da consumidora do tempo total visto pelo usuário.
+- A medição separa latência total, espera na fila e processamento.
+- Cold start é sustentado por um sinal da instância, não só pela latência.
 - O limite simultâneo considera instâncias e concorrência por instância.
 - A recomendação usa os números calculados e cita uma condição que a mudaria.
 

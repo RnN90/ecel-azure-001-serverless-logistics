@@ -37,7 +37,7 @@ Use um prefixo próprio nas remessas, como `E03-ANA-001`, e nunca altere as reme
 
 ## Intervenções no Portal
 
-Cinco intervenções reais, mais uma opcional, estão propostas em [intervenções](interventions.md), com permissão, impacto e restauração. Nenhuma está liberada: cada guia funciona sem elas.
+Quatro intervenções reais e uma opcional estão aprovadas conceitualmente em [intervenções](interventions.md), com a proposta de autorização. Nenhuma permissão foi concedida, e cada guia funciona sem elas.
 
 ## Preparação
 
@@ -62,7 +62,9 @@ SITE=https://<frontend>.azurestaticapps.net; . docs/exercises/api.sh
 entrar   # login com a sua identidade
 ```
 
-`evento` grava um evento em `local/exercises/`, `enviar` o envia, `historico` consulta a remessa e `sair` encerra a sessão. O token dura cerca de uma hora e nunca é impresso. Se ele expirar, use `sair` e `entrar`. Nas consultas KQL, troque `ana` pelo seu nome.
+`evento` grava um evento em `local/exercises/`, sem sobrescrever; `enviar` o envia; `historico` consulta a remessa; `az_lab` executa o Azure CLI na sessão dos exercícios; `sair` a encerra. Suas outras sessões do Azure CLI não são usadas nem alteradas.
+
+O login só continua se a API e o frontend existirem no resource group do LAB. O token dura cerca de uma hora, nunca é impresso e só é enviado a essa API. Execute `sair` antes de fechar o terminal, para apagar a sessão temporária. Se ele expirar, use `sair` e `entrar`. Nas consultas KQL, troque `ana` pelo seu nome.
 
 ## Permissões
 
@@ -76,10 +78,11 @@ Hoje só o operador do LAB tem este acesso: `Reader` no resource group e as app 
 | Ler recursos, tags, role assignments e a policy do APIM | E01, E02, E05 | **Prevista** na role `Reader` (`*/read`); conferir na validação |
 | Ler role assignments de dados do Cosmos DB pelo Azure CLI | E02 | **Prevista** na role `Reader`; conferir na validação |
 | Ver os valores das app settings das Functions | Nenhum | **Indisponível**: exige `Microsoft.Web/sites/config/list/action` |
-| Abrir mensagens no Service Bus Explorer | Intervenção do E06 | **Indisponível**: exige role de dados na fila |
+| Abrir mensagens no Service Bus Explorer | Intervenção do E06 | **Indisponível**: depende da [autorização hands-on](interventions.md#autorização-hands-on) |
 | Ler itens no Data Explorer do Cosmos DB | Nenhum | **Indisponível**: exige role de dados e acesso pela subnet do LAB |
 | Ver custos no Cost analysis | Nenhum | **Indisponível**: exige `Cost Management Reader` |
-| Alterar tags, fila, escala ou alertas no Portal | Intervenções | **Indisponível**: depende de [decisão do owner](interventions.md) |
+| Alterar tags, fila ou alertas | Intervenções | **Indisponível**: depende da [autorização hands-on](interventions.md#autorização-hands-on) |
+| Alterar a escala de uma Function | Nenhum | **Adiada** |
 
 Nenhum exercício usa a identidade administrativa no lugar do participante. Uma tela recusada é uma informação válida: registre a operação negada e siga.
 

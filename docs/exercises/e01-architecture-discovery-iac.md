@@ -40,15 +40,27 @@ grep '^Plan:' /tmp/e01.txt
 awk '/will be created/ {r=$2} /exercise/ {print r}' /tmp/e01.txt | sort -u
 ```
 
-O teste usa providers simulados: não há credenciais, e nada é criado.
+> **Isto não é um plan do LAB.** `terraform test` usa providers simulados e parte de um state vazio: por isso tudo aparece como `to add`. Ele prova que o código é válido e mostra o alcance da mudança, mas não lê o Azure e **não detecta drift**. Só um plan com o state e as APIs reais compara código e ambiente.
 
 ### 4. Trade-offs: mudança pelo Portal (3 min)
 
 Alguém edita pelo Portal, em dois momentos: (a) uma tag do Service Bus; (b) uma app setting da Function de ingestão. Para cada caso, o próximo plan mostra a diferença? Defenda a resposta com uma linha do código.
 
-## Intervenção no Portal
+## Intervenção: drift real
 
-**Acrescentar uma tag ao Service Bus e vê-la no próximo plan.** Está **indisponível hoje**: exige escrita de tags. Quando liberada, comprova o caso (a) da atividade 4. Detalhes em [intervenções](interventions.md#i1-e01-mudar-uma-tag-e-ver-o-drift).
+Está **aprovada conceitualmente e ainda sem permissão**. Comprova o caso (a) da atividade 4.
+
+1. No Service Bus, em **Tags**, acrescente `exercise = e01`. A Microsoft informa que a permissão mínima de tags não funciona para recursos no Portal. Se ele recusar, use o terminal, depois de `entrar`:
+
+   ```sh
+   BUS=$(az_lab resource list -g rg-ecel-azure001-lab --resource-type Microsoft.ServiceBus/namespaces --query '[0].id' -o tsv)
+   az_lab tag update --resource-id "$BUS" --operation Merge --tags exercise=e01 -o none
+   ```
+
+2. Preveja o resumo do plan. O responsável executa o Deploy até o plan, mostra o resumo e **recusa** a aprovação.
+3. Restaure: remova a tag no Portal ou repita o comando com `--operation Delete`. Confira em **Tags**.
+
+Detalhes em [intervenções](interventions.md#i1-e01-mudar-uma-tag-e-ver-o-drift).
 
 ## Dicas
 

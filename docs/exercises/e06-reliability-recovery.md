@@ -97,16 +97,28 @@ Escolha uma mudança para reduzir eventos fora de ordem na DLQ e justifique: aum
 
 ## Intervenção no Portal
 
-**Inspecionar e encerrar a mensagem na DLQ** pelo Service Bus Explorer. Está **indisponível hoje**: exige a role `Azure Service Bus Data Receiver` na fila. Quando liberada, entra depois da atividade 2:
+**Inspecionar e encerrar só a sua mensagem na DLQ**, pelo Service Bus Explorer. Está **aprovada conceitualmente e ainda sem permissão**. Entra depois da atividade 2.
 
-1. Use **Peek** na DLQ e localize a mensagem do parceiro pelo `event_id`. Leia o motivo do dead-letter e o número de entregas.
-2. Com a remessa recuperada, remova **só essa** mensagem e justifique por que ela já não é necessária.
+1. Na fila `shipments`, abra o **Service Bus Explorer** em **Peek Mode**, escolha **DeadLetter** e depois **Peek from start**. Peek não remove nada.
+2. Encontre a mensagem cujo corpo tem o seu `event_id` (`e04-<seu nome>-2`). Anote o **Sequence Number**, o número de entregas e o motivo do dead-letter.
+3. Mude para **Receive Mode**, confira que **DeadLetter** continua selecionado e receba em **PeekLock**, com a quantidade de mensagens vista no passo 1.
+4. Selecione **só** a linha com o Sequence Number anotado, confira o corpo e use **Complete**. Nas demais, use **Abandon lock**.
+5. Repita o Peek: a sua mensagem sumiu, e as outras continuam.
+
+O lock dura 1 minuto. Se ele expirar, o Complete falha e nada é removido; recomece no passo 3.
+
+> **Nunca use ReceiveAndDelete nem Purge, e não receba mensagens com Queue selecionado.** Se a sua mensagem não aparecer, se a seleção individual não estiver disponível ou se houver dúvida, pare. A recuperação já foi concluída pela API, e a mensagem pode ficar na DLQ até o Cleanup.
 
 Detalhes em [intervenções](interventions.md#i4-e06-inspecionar-e-encerrar-uma-mensagem-da-dlq).
 
 ## Opcional avançado: falha de entrega do Event Grid
 
-**Indisponível hoje** e fora dos 35 minutos. A falha ocorre antes da fila, quando o Event Grid não consegue entregar. O cenário original remove a role de envio do topic e exige escrita de RBAC. Uma alternativa mais restrita é mudar o status da fila para **Send Disabled**. Nenhuma permissão será criada agora.
+**Aprovado conceitualmente, ainda sem permissão** e fora dos 35 minutos. A falha ocorre antes da fila, quando o Event Grid não consegue entregar:
+
+1. Mude o status da fila para **Send Disabled** e envie um evento válido.
+2. Nas métricas do topic, procure falhas de entrega. Confirme que a fila não recebeu a mensagem.
+3. Em até 10 minutos, volte o status para **Active** e espere a nova tentativa, que pode levar 5 minutos ou mais.
+4. Confirme o evento no histórico. Se ele demorar, reenvie o mesmo arquivo: a entrega atrasada será tratada como `duplicate`.
 
 Mesmo sem executar, responda: o cliente receberia 202? Em qual lugar o evento ficaria, e por quanto tempo?
 

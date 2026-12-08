@@ -22,10 +22,17 @@ Carregue as [funções de terminal](README.md#funções-de-terminal), entre e me
 
 ```sh
 entrar
-medir() { for i in $(seq 10); do chamar -o /dev/null -w '%{time_total}\n' "$1"; done | sort -n | sed -n '5p;10p'; }
-medir "$API/shipments/E05-ana-001"   # mediana e pior caso, em segundos
-medir "$API/shipments?limit=20"
+medir() {
+  tempo "$1" | sed 's/^/primeira chamada, fora da amostra: /'
+  for _ in {1..10}; do tempo "$1"; done | awk '$1 == 200 {print $2}' | LC_ALL=C sort -n |
+    LC_ALL=C awk '{v[NR] = $1} END {if (NR != 10) {print "amostra incompleta: " NR " de 10"; exit 1}
+      printf "mediana %.3f s, pior caso %.3f s\n", (v[5] + v[6]) / 2, v[10]}'
+}
+medir /shipments/E05-ana-001
+medir '/shipments?limit=20'
 ```
+
+Com dez amostras, a mediana é a média entre a quinta e a sexta, em ordem.
 
 Após cerca de 3 minutos, veja quantas RUs a listagem consumiu:
 
@@ -36,11 +43,11 @@ AppTraces
 | summarize leituras = count(), media_RU = avg(todouble(m.request_charge))
 ```
 
-O pior caso tem a mesma causa da mediana? Use o que você aprendeu no E03.
+A primeira chamada foi mais lenta? Que evidência do E03 você precisaria para atribuir isso a cold start?
 
 ### 2. Trade-offs: custo por volume (9 min)
 
-Preços retail de East US 2 em 08/12/2026, em USD. Ignore as franquias:
+**Estimativa educacional, não fatura.** Preços retail de East US 2 em 08/12/2026, em USD:
 
 | Item | Preço | Consumo por evento |
 | --- | --- | --- |
@@ -50,9 +57,14 @@ Preços retail de East US 2 em 08/12/2026, em USD. Ignore as franquias:
 | Event Grid | 0,06 por 100 mil operações | 2 operações |
 | Cosmos DB Serverless | 0,25 por milhão de RUs | 30 RUs, hipótese |
 
+**Premissas:** ambiente ligado o mês inteiro, um envio por evento, cada execução cobrada como 1 s a 2 GB e nenhuma falha.
+
+**Fora da conta:** franquias, consultas e polling do frontend, cobrança por execução, logs, storage, tráfego de rede, reentregas, impostos e câmbio.
+
 1. Calcule o total mensal para 1.000 e para 100.000 eventos.
 2. Qual item domina em cada volume? A partir de quantos eventos o líder muda?
 3. Proponha um corte para cada volume e diga o que se perde.
+4. Qual exclusão mais mudaria o resultado se cada envio viesse do frontend?
 
 ### 3. Configuração: testar o corte (3 min)
 
@@ -70,7 +82,7 @@ Abra o último **Cleanup** concluído em [Actions](https://github.com/RnN90/ecel
 
 ## Intervenção no Portal
 
-Nenhuma recomendada. O encerramento pertence à pipeline, com aprovação humana, e excluir recursos pelo Portal quebraria o state. O [Cost analysis](https://learn.microsoft.com/azure/cost-management-billing/costs/assign-access-acm-data) exige ao menos `Cost Management Reader`, que o participante não tem. Os dados de custo também demoram a aparecer, muitas vezes depois do fim de um LAB curto.
+Nenhuma recomendada. O encerramento pertence à pipeline, com aprovação humana, e excluir recursos pelo Portal quebraria o state. O [Cost analysis](https://learn.microsoft.com/azure/cost-management-billing/costs/assign-access-acm-data) exige ao menos `Cost Management Reader`, que o participante não tem. O custo faturado só aparece ali ou na fatura, com atraso, franquias e impostos: a estimativa deste guia não o substitui.
 
 ## Dicas
 
@@ -109,7 +121,7 @@ E03 e E05. App role de leitura e consulta de logs, comprovadas na homologação.
 
 ## Impacto e restauração
 
-Vinte leituras na API. Ao terminar, execute `sair`. O Cleanup é disparado só pelo responsável pelo LAB.
+Vinte e duas leituras na API. Ao terminar, execute `sair`. O Cleanup é disparado só pelo responsável pelo LAB.
 
 ## Equivalência na AWS
 

@@ -47,8 +47,8 @@ import base64, json, sys
 part = sys.stdin.read().split(".")[1]
 claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
 print({key: claims.get(key) for key in ("roles", "scp", "exp")})'
-chamar "$API/shipments?limit=1"
-chamar -H 'Content-Type: application/json' -d '{}' "$API/shipments/events"
+chamar '/shipments?limit=1'
+chamar /shipments/events '{}'
 ```
 
 Explique por que a última chamada não devolve 401. Qual camada respondeu agora?
@@ -88,7 +88,7 @@ Veja a ordem dos elementos em `policy.xml.tftpl`. O que roda antes da validaçã
 </details>
 <details><summary>Dica 3</summary>
 
-O Cosmos DB tem RBAC de dados próprio. Com a sua conta e a assinatura do LAB selecionada, use `az cosmosdb sql role assignment list` e `az cosmosdb sql role definition list`, com `--account-name` e `--resource-group`.
+O Cosmos DB tem RBAC de dados próprio. Depois de `entrar`, use `az_lab cosmosdb sql role assignment list` e `az_lab cosmosdb sql role definition list`, com `--account-name` e `--resource-group`.
 
 </details>
 <details><summary>Dica 4</summary>

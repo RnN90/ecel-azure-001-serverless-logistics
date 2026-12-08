@@ -56,13 +56,30 @@ A DLQ já tem mensagens de conflitos permanentes. O seu alerta ajudaria amanhã 
 
 ## Intervenção no Portal
 
-**Criar o alerta no Portal e vê-lo disparar.** Está **indisponível hoje**: exige escrita de alertas no resource group. Quando liberada, substitui a atividade 3.
+**Criar o alerta e vê-lo disparar.** Está **aprovada conceitualmente e ainda sem permissão**. Quando liberada, substitui a atividade 3.
 
-1. No Service Bus, em **Alerts**, crie a regra `e07-<seu nome>`, sem action group.
-2. Envie um evento fora de ordem e espere o disparo.
-3. **Exclua a regra.** O Cleanup recusa recursos desconhecidos no resource group.
+1. No Service Bus, em **Alerts**, crie a regra `e07-<seu nome>` no resource group do LAB, com a métrica de dead-letter da fila `shipments` maior que 0 e **sem action group**. Se o Portal recusar a criação, anote a operação negada e use o terminal, com `EU` definido e depois de `entrar`:
 
-Detalhes em [intervenções](interventions.md#i5-e07-criar-um-alerta-da-dlq).
+   ```sh
+   BUS=$(az_lab resource list -g rg-ecel-azure001-lab --resource-type Microsoft.ServiceBus/namespaces --query '[0].id' -o tsv)
+   az_lab monitor metrics alert create -g rg-ecel-azure001-lab -n "e07-$EU" --scopes "$BUS" --evaluation-frequency 1m --window-size 5m \
+     --condition "max DeadletteredMessages > 0 where EntityName includes shipments" -o none
+   ```
+
+2. A DLQ já tem mensagens dos exercícios anteriores. Espere o disparo em **Alerts** e relacione-o com a atividade 4.
+
+**Restauração obrigatória:**
+
+1. Em **Alerts**, **Alert rules**, exclua a sua regra. Pelo terminal: `az_lab monitor metrics alert delete -g rg-ecel-azure001-lab -n "e07-$EU"`.
+2. Comprove a ausência. A saída precisa ser vazia, sem mensagem de erro:
+
+   ```sh
+   az_lab monitor metrics alert list -g rg-ecel-azure001-lab --query "[?starts_with(name, 'e07-')].name" -o tsv
+   ```
+
+O alerta já disparado pode continuar no histórico; o que precisa sumir é a regra. O Cleanup recusa recursos desconhecidos no resource group e não os exclui por você.
+
+Detalhes em [intervenções](interventions.md#i5-e07-criar-e-excluir-um-alerta-da-dlq).
 
 ## Dicas
 
@@ -86,7 +103,7 @@ A métrica é `DeadletteredMessages`, no namespace `Microsoft.ServiceBus/namespa
 
 - Consulta e linha do tempo.
 - Lista de lacunas, cada uma com a fonte alternativa usada.
-- `e07.tf` e resultado do plan.
+- `e07.tf` e resultado do plan ou, na intervenção, o disparo e a listagem vazia após a exclusão.
 - Resposta ao cliente, em até quatro frases.
 
 ## Critérios para o Assessment futuro
@@ -101,7 +118,7 @@ E05. Consulta de logs e métricas, comprovada na homologação. O Terraform loca
 
 ## Impacto e restauração
 
-Nenhum impacto no Azure. Remova `e07.tf` ao terminar.
+Sem a intervenção, nenhum impacto no Azure. Com ela, o exercício só termina com a regra excluída e a listagem vazia. Remova `e07.tf`.
 
 ## Equivalência na AWS
 

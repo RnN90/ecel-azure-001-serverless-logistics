@@ -73,12 +73,12 @@ Um colega sugere remover o Event Grid e publicar direto no Service Bus. O que se
 
 ## Intervenção no Portal
 
-**Pausar o consumo da fila**, com envio ativo. É a melhor forma de ver o desacoplamento. Está **indisponível hoje**: exige permissão de escrita na fila. Quando liberada, substitui a atividade 4, que passa a ser discutida na correção.
+**Pausar o consumo da fila**, com envio ativo. É a melhor forma de ver o desacoplamento. Está **aprovada conceitualmente e ainda sem permissão**. Quando liberada, substitui a atividade 4, que passa a ser discutida na correção.
 
 1. Na fila `shipments`, mude o status para **Receive Disabled**.
 2. Crie três remessas pelo frontend. Preveja o código HTTP e o que a tela mostrará após 30 segundos.
 3. Veja as mensagens ativas crescerem.
-4. Volte o status para **Active** e meça o tempo até a fila esvaziar.
+4. Em até 10 minutos, volte o status para **Active**. Meça o tempo até a fila esvaziar e confirme que o status ficou **Active**.
 
 Detalhes em [intervenções](interventions.md#i3-e04-pausar-o-consumo-da-fila).
 

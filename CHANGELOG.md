@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Exercícios hands-on (Phase 02.5.1)
+
+- **Documentação.** Oito exercícios com guias, dicas e soluções separadas em `docs/exercises`, funções de terminal e a matriz de intervenções propostas no Portal. Sem mudança em aplicação, Terraform, workflows ou permissões.
+
 ### Publicação do frontend com o cliente oficial (Phase 02.4)
 
 - **Causa.** No Deploy 47949764675, o ARM recusou o `zipdeploy` da Static Web App com HTTP 405. Há relatos iguais nos planos Free e Standard, sem correção publicada.

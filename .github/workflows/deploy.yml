@@ -227,19 +227,29 @@ jobs:
           done
           { echo '### Rota de publicação'; echo '```json'; cat "$evidence"; echo '```'
             echo "run $GITHUB_RUN_ID, commit $GITHUB_SHA, evidência sha256 $(sha256sum "$evidence" | cut -d' ' -f1)"; } | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Frontend via zipdeploy ARM (User Delegation SAS, sem deployment token)
+      - name: Cliente de publicação aprovado no Quality
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.quality.outputs.client_artifact_id }}
+          path: ${{ runner.temp }}/site-client
+      - name: Static Web App do ciclo
+        run: terraform -chdir="$LAB_DIR" output -json web > "$ECEL_WORK/web.json"
+      - id: site
+        name: Frontend pelo cliente oficial (arquivos prontos, token só no processo)
+        timeout-minutes: 10
         env:
-          TF_STATE_ACCOUNT: ${{ secrets.TF_STATE_ACCOUNT }}
-          CI_PRINCIPAL_ID: ${{ secrets.AZURE_PRINCIPAL_ID }}
-          LAB_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           WEB_SHA256: ${{ needs.quality.outputs.web_sha256 }}
         run: |
-          terraform -chdir="$LAB_DIR" output -json web > "$ECEL_WORK/web.json"
-          python3 -B scripts/static_site.py --source "$ECEL_WORK/bundle" --sha256 "$WEB_SHA256" --web "$ECEL_WORK/web.json" \
-            --package "$ECEL_WORK/site.zip" --account "$TF_STATE_ACCOUNT" --container "$BUNDLE_CONTAINER" \
-            --blob "azure-001/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/site.zip" --principal "$CI_PRINCIPAL_ID" --tenant "$LAB_TENANT_ID" \
-            > "$ECEL_WORK/site-route.json"
+          python3 -B scripts/static_site.py publish --source "$ECEL_WORK/bundle" --sha256 "$WEB_SHA256" --web "$ECEL_WORK/web.json" \
+            --client "$RUNNER_TEMP/site-client/StaticSitesClient" > "$ECEL_WORK/site-route.json"
           { echo '### Publicação do frontend'; echo '```json'; cat "$ECEL_WORK/site-route.json"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Rotação do deployment token
+        # Roda após sucesso, falha, timeout da etapa ou cancelamento. Não cobre a perda do runner: ver README, Operação do LAB.
+        if: ${{ always() && steps.site.outcome != 'skipped' }}
+        timeout-minutes: 5
+        run: |
+          python3 -B scripts/static_site.py rotate --web "$ECEL_WORK/web.json" | tee -a "$GITHUB_STEP_SUMMARY" \
+            || { echo "::error title=Deployment token::Rotação não comprovada. Não iniciar a homologação: seguir a recuperação do README."; exit 3; }
       - name: Encerrar uso do bundle
         if: ${{ always() }}
         run: |

@@ -1,5 +1,5 @@
 # Quality Gates do Golden Path, chamados por ci.yml, deploy.yml e cleanup.yml no mesmo commit (referência local).
-# Sem credenciais cloud, sem id-token, sem secrets e sem cache. Único artifact: o frontend compilado, para o Deploy.
+# Sem credenciais cloud, sem id-token, sem secrets e sem cache. Artifacts, só para o Deploy: frontend compilado e cliente de publicação.
 # Toolchain e wheels verificados por SHA-256; provider AzureRM verificado pelos hashes do lockfile.
 # Trivy 0.77.0 executa fixado por SHA-256 (AZ-CD-06). TFLint não executa: aguarda decisão do owner e nunca conta como PASS.
 name: Quality Gates
@@ -12,6 +12,9 @@ on:
       web_sha256:
         description: SHA-256 do manifest do frontend.
         value: ${{ jobs.quality.outputs.web_sha256 }}
+      client_artifact_id:
+        description: Artifact do cliente de publicação, só no Deploy.
+        value: ${{ jobs.quality.outputs.client_artifact_id }}
 permissions:
   contents: read
 jobs:
@@ -21,6 +24,7 @@ jobs:
     outputs:
       web_artifact_id: ${{ steps.artifact.outputs.artifact-id }}
       web_sha256: ${{ steps.web.outputs.sha256 }}
+      client_artifact_id: ${{ steps.client.outputs.artifact-id }}
     permissions:
       contents: read
     defaults:
@@ -69,6 +73,18 @@ jobs:
         with:
           name: web-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/web-artifact
+          if-no-files-found: error
+          retention-days: 1
+      # O Cleanup não publica e não pode depender do download do cliente.
+      - name: Cliente de publicação da Static Web App (SHA-256 fixado, sem credenciais)
+        if: ${{ github.workflow != 'Cleanup' }}
+        run: python3 -B scripts/static_site.py prepare --out "$RUNNER_TEMP/site-client" | tee -a "$GITHUB_STEP_SUMMARY"
+      - id: client
+        if: ${{ github.workflow == 'Deploy' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-client-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/site-client
           if-no-files-found: error
           retention-days: 1
       - name: Evidence summary

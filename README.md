@@ -121,6 +121,21 @@ Após o aceite, use a identidade Entra já atribuída à app role `Shipment.Subm
 
 O owner dispara Deploy na `main` e revisa o plano antes da aprovação de `lab-deploy`. Use o endpoint do ciclo corrente no exercício autenticado e solicite Cleanup ao terminar. O Deploy publica os pacotes via OneDeploy ARM pela rota homologada. O APIM Consumption removido pode permanecer em soft delete até expirar.
 
+### Deployment token do frontend
+
+O job de Apply lê o deployment token da Static Web App em memória, publica com o cliente oficial e rotaciona o token na etapa seguinte, também depois de falha, timeout da etapa ou cancelamento. A rotação não é garantida se o runner for perdido, se o job for encerrado à força ou se o Azure estiver indisponível.
+
+Se a etapa `Rotação do deployment token` falhar ou não tiver executado depois da publicação, não inicie a homologação. Há dois caminhos:
+
+1. **Cleanup (preferencial).** Disparar `Cleanup` e aprovar `lab-cleanup`. A exclusão da Static Web App encerra o uso do token.
+2. **Rotação pelo administrador**, na sessão administrativa isolada, sem exibir o token. Depois, dispare `Cleanup` ou um novo `Deploy`: o aceite só roda em uma execução completa.
+
+   ```bash
+   az rest --method post --output none --only-show-errors \
+     --url "/subscriptions/{subscriptionId}/resourceGroups/rg-ecel-azure001-lab/providers/Microsoft.Web/staticSites/<nome>/resetapikey?api-version=2024-11-01" \
+     --body '{"properties":{"shouldUpdateRepository":false}}'
+   ```
+
 A Hosted Proof foi encerrada. O código, o procedimento e as evidências (runs de homologação 47378422491 e de cleanup sintético 47381453630) estão preservados nos registros históricos do ECEL.
 
 ## Ecossistema ECEL

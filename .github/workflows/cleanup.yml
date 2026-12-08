@@ -148,6 +148,12 @@ jobs:
           # O resumo aprovado precisa corresponder ao plan que será aplicado (regenerado aqui, comparado byte a byte).
           terraform -chdir="$LAB_DIR" show -json "$bundle/tfplan" | python3 -B scripts/pipeline.py summarize --kind destroy \
             | cmp -s - "$bundle/summary.md" || { echo "resumo aprovado diverge do plan a aplicar" >&2; exit 3; }
+      - name: Static Web App do destroy plan aprovado
+        # Excluída antes do apply: o AzAPI acompanharia a exclusão no nível da assinatura, que a ci-deploy não lê.
+        run: |
+          terraform -chdir="$LAB_DIR" show -json "$ECEL_WORK/bundle/tfplan" > "$ECEL_WORK/destroy.json"
+          python3 -B scripts/pipeline.py remove-site --plan "$ECEL_WORK/destroy.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          rm -f "$ECEL_WORK/destroy.json"
       - name: Aplicar o destroy plan
         run: |
           terraform -chdir="$LAB_DIR" apply -lock=true "$ECEL_WORK/bundle/tfplan" \
@@ -209,7 +215,7 @@ jobs:
             || { cat "$ECEL_WORK/inventory.json"; echo "state do LAB ainda gerencia recursos" >&2; exit 3; }
           {
             echo "### Reconciliação"
-            az resource list --resource-group "$LAB_GROUP" --query '[].{type:type, name:name}' --output json --only-show-errors \
+            az resource list --resource-group "$LAB_GROUP" --query '[].{id:id, type:type, name:name}' --output json --only-show-errors \
               | python3 -B scripts/pipeline.py residuals | tee "$ECEL_WORK/residuals.json"
             echo "Preservados por design: resource group do LAB, Foundation, Federation, state e bundles (retenção WORM)."
             echo "APIM Consumption excluído pode permanecer em soft delete fora do resource group até expirar. Cada ciclo usa um nome novo."

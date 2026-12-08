@@ -1,5 +1,5 @@
-# Frontend do LAB na Static Web Apps Free. O Deploy publica os arquivos depois do Apply, por zipdeploy via ARM.
-# AzAPI porque o azurerm_static_web_app lê o deployment token e o grava no state; aqui ninguém o lê.
+# Frontend do LAB na Static Web Apps Free. O Deploy publica os arquivos depois do Apply, com o cliente oficial.
+# AzAPI porque o azurerm_static_web_app lê o deployment token e o grava no state. Aqui só o job de Apply o lê, em memória.
 resource "azapi_resource" "web" {
   type      = "Microsoft.Web/staticSites@2024-11-01"
   name      = "${local.prefix}-web"

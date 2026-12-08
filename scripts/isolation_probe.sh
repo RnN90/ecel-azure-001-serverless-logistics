@@ -67,6 +67,14 @@ expect_denied "Foundation: leitura do state canônico" 'AuthorizationPermissionM
 expect_denied "Plataforma: leitura do resource group da Federation" AuthorizationFailed \
   az group show --name rg-ecel-azure001-platform
 
+# Deployment token da Static Web App: negado à ci-plan no LAB e à ci-deploy fora dele. Nome inexistente, porque o ARM
+# autoriza antes de procurar o recurso. Só no Deploy: o Cleanup não depende desta sonda.
+if [[ "${GITHUB_WORKFLOW:-}" == Deploy ]]; then
+  case "$role" in plan) group=rg-ecel-azure001-lab ;; deploy) group=rg-ecel-azure001-platform ;; esac
+  expect_denied "Deployment token: listSecrets em $group" AuthorizationFailed \
+    az rest --method post --url "/subscriptions/{subscriptionId}/resourceGroups/$group/providers/Microsoft.Web/staticSites/isolation-probe/listSecrets?api-version=2024-11-01"
+fi
+
 if [[ "$role" == plan ]]; then
   : "${DEPLOY_CLIENT_ID:?}" "${LAB_TENANT_ID:?}"
   probe_dir=$(mktemp -d "${ECEL_WORK}/oidc-negative.XXXXXXXX")

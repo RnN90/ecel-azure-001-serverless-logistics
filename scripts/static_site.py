@@ -1,14 +1,19 @@
-"""Publicação do frontend na Static Web Apps por zipdeploy via ARM, com a identidade federada da ci-deploy.
+"""Publicação do frontend na Static Web Apps com o cliente oficial da Microsoft (StaticSitesClient).
 
-Mesma origem temporária do OneDeploy: blob no container WORM e User Delegation SAS de leitura do blob exato, HTTPS,
-10 min. O SAS só existe em memória e no corpo da chamada ARM. Nenhum deployment token é lido.
+O Quality baixa o cliente, confere o SHA-256 fixado aqui e o executa sem credenciais cloud. O Apply usa esse mesmo
+binário para enviar os arquivos já compilados. O deployment token só existe em memória e no ambiente do processo do
+cliente, que roda como outro usuário, sem acesso à sessão Azure do job. O comando rotate invalida o token e roda em
+uma etapa própria do workflow, também depois de falha ou cancelamento.
 """
 
 import argparse
 import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
+import urllib.request
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -17,7 +22,22 @@ import frontend
 import onedeploy
 from pipeline import Refused
 
-ZIPDEPLOY_API = "2024-11-01"
+# Canal stable de https://aka.ms/swalocaldeploy em 08/12/2026, publicado em 29/10/2026. É o binário usado pelo SWA CLI.
+CLIENT = "StaticSitesClient"
+CLIENT_URL = (
+    "https://swalocaldeployv2-bndtgugjgqc3dhdx.b01.azurefd.net/downloads/"
+    "a58ffd5ddfced557500b295844f2490acc313951/linux/StaticSitesClient"
+)
+CLIENT_SHA256 = "0a3c8166b05fa427ed57386d9ba3d82d4f3f3e4f66fabc26c1f934fa705458fa"
+# Lê o ambiente pela entrada padrão: o token não passa por argumento, arquivo nem pelo ambiente do sudo.
+LAUNCH = (
+    "import json,os,sys; os.execve(sys.argv[1], sys.argv[1:2], json.load(sys.stdin))"
+)
+SANDBOX = ("sudo", "-n", "-u", "nobody", "timeout", "-k", "10", "480")
+COMPLETE = "Deployment Complete"
+INVALID_KEY = "deployment_token provided was invalid"
+API = "2024-11-01"
+KEY = re.compile(r"[A-Za-z0-9-]{20,300}")
 LOGIN = "https://login.microsoftonline.com"
 SITE_ID = re.compile(
     r"/subscriptions/[0-9a-f-]{36}/resourceGroups/rg-ecel-azure001-lab/providers/Microsoft\.Web/staticSites/[\w-]+"
@@ -60,55 +80,97 @@ def render(files: dict[str, bytes], config: dict[str, Any]) -> dict[str, bytes]:
     }
 
 
-def zipdeploy(arm: onedeploy.Arm, site: str, package_uri: str) -> str:
-    status, headers, payload = arm.call(
-        "POST",
-        f"{site}/zipdeploy?api-version={ZIPDEPLOY_API}",
-        {"properties": {"appZipUrl": package_uri}},
-        timeout=480,
-    )
-    if status == 200:
-        return "concluído de forma síncrona (HTTP 200)"
-    if status != 202:
-        raise Refused(f"zipdeploy ARM recusado (HTTP {status}{arm.error(payload)})")
-    return arm.wait(headers)
+def verified(client: Path) -> bytes:
+    data = client.read_bytes()
+    if frontend.digest(data) != CLIENT_SHA256:
+        raise Refused("cliente de publicação diverge do SHA-256 fixado")
+    return data
 
 
-def publish(args: argparse.Namespace) -> dict[str, Any]:
-    web = json.loads(args.web.read_text())
-    if not SITE_ID.fullmatch(web["id"]):
-        raise Refused("ID da Static Web App fora do formato esperado")
-    files = frontend.read(args.source, args.sha256, dict(os.environ))
-    frontend.archive(render(files, web["config"]), args.package)
-    onedeploy.az(
-        "storage",
-        "blob",
-        "upload",
-        "--auth-mode",
-        "login",
-        "--account-name",
-        args.account,
-        "--container-name",
-        args.container,
-        "--name",
-        args.blob,
-        "--file",
-        str(args.package),
-        "--overwrite",
-        "false",
-        "--output",
-        "none",
-        label="Envio do site ao container WORM",
+def sanitized(output: str, key: str) -> str:
+    """Saída do cliente para diagnóstico: sem token, query string, valor longo ou comando de workflow."""
+    text = output.replace(key, "***")
+    text = re.sub(r"\?[^\s\"']+", "?***", text)
+    text = re.sub(r"[A-Za-z0-9+/=_-]{40,}", "***", text).replace("::", ": :")
+    return "\n".join(text.splitlines()[-25:])
+
+
+def upload(
+    client: Path, files: dict[str, bytes], key: str, sandbox: tuple[str, ...] = SANDBOX
+) -> tuple[int, str]:
+    """Executa o cliente sobre os arquivos prontos, sem build, e devolve o código de saída e a saída."""
+    data = verified(client)
+    # Fora do diretório privado do job: o usuário do cliente lê o site e só escreve em run.
+    with tempfile.TemporaryDirectory(
+        prefix="ecel-site-", dir="/tmp", ignore_cleanup_errors=True
+    ) as name:
+        base = Path(name)
+        site, run, binary = base / "site", base / "run", base / CLIENT
+        for path, content in files.items():
+            (site / path).parent.mkdir(parents=True, exist_ok=True)
+            (site / path).write_bytes(content)
+        binary.write_bytes(data)
+        run.mkdir()
+        for path in (base, binary, site, *(p for p in site.rglob("*") if p.is_dir())):
+            path.chmod(0o755)
+        for path in (p for p in site.rglob("*") if p.is_file()):
+            path.chmod(0o644)
+        run.chmod(0o1777)
+        environ = {
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(run),
+            "TMPDIR": str(run),
+            "LANG": "C.UTF-8",
+            "DEPLOYMENT_ACTION": "upload",
+            "DEPLOYMENT_PROVIDER": "SwaCli",
+            "DEPLOYMENT_TOKEN": key,
+            "REPOSITORY_BASE": str(site),
+            "APP_LOCATION": str(site),
+            "CONFIG_FILE_LOCATION": str(site),
+            "SKIP_APP_BUILD": "true",
+            "SKIP_API_BUILD": "true",
+            "VERBOSE": "false",
+        }
+        try:
+            result = subprocess.run(
+                [*sandbox, "/usr/bin/python3", "-I", "-c", LAUNCH, str(binary)],
+                input=json.dumps(environ).encode(),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                cwd=run,
+                env={"PATH": "/usr/bin:/bin"},
+                check=False,
+            )
+        finally:
+            # O que o cliente deixou em run pertence a outro usuário.
+            if sandbox:
+                subprocess.run(
+                    [*sandbox, "/usr/bin/find", str(run), "-mindepth", "1", "-delete"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+        return result.returncode, result.stdout.decode(errors="replace")
+
+
+def prepare(out: Path) -> str:
+    """Quality: baixa o cliente fixado e comprova que ele executa isolado e recusa uma chave inválida."""
+    with urllib.request.urlopen(CLIENT_URL, timeout=120) as response:
+        data = response.read()
+    out.mkdir(mode=0o700)
+    (out / CLIENT).write_bytes(data)
+    key = "0" * 64
+    code, output = upload(out / CLIENT, {"index.html": b"<!doctype html>"}, key)
+    if code == 0 or INVALID_KEY not in output:
+        raise Refused(
+            f"cliente sem a recusa esperada (exit {code})\n{sanitized(output, key)}"
+        )
+    return (
+        f"PASS: {CLIENT} {CLIENT_SHA256} executado como nobody, chave inválida recusada"
     )
-    package_sha = onedeploy.verify_blob(
-        args.account, args.container, args.blob, args.package
-    )
-    sas = onedeploy.user_delegation_sas(
-        args.account, args.container, args.blob, args.principal, args.tenant
-    )
-    host = f"{args.account}.blob.core.windows.net"
-    path = f"/{args.container}/{args.blob}"
-    probes = onedeploy.check_source_access(host, path, sas)
+
+
+def session() -> onedeploy.Arm:
     bearer = onedeploy.az(
         "account",
         "get-access-token",
@@ -120,25 +182,96 @@ def publish(args: argparse.Namespace) -> dict[str, Any]:
         "tsv",
         label="Token ARM",
     )
-    arm = onedeploy.Arm(bearer.decode().strip())
+    return onedeploy.Arm(bearer.decode().strip())
+
+
+def site_id(web: dict[str, Any]) -> str:
+    if not SITE_ID.fullmatch(web["id"]):
+        raise Refused("ID da Static Web App fora do formato esperado")
+    return web["id"]
+
+
+def read_key(arm: onedeploy.Arm, site: str) -> str:
+    status, _, payload = arm.call("POST", f"{site}/listSecrets?api-version={API}")
+    if status != 200:
+        raise Refused(f"deployment token: HTTP {status}{arm.error(payload)}")
+    key = json.loads(payload)["properties"]["apiKey"]
+    if not isinstance(key, str) or not KEY.fullmatch(key):
+        raise Refused("deployment token em formato inesperado")
+    # O runner consome esta linha e passa a ocultar o valor. Vai para stderr porque o stdout do comando é gravado.
+    print(f"::add-mask::{key}", file=sys.stderr, flush=True)
+    return key
+
+
+def publish(args: argparse.Namespace) -> dict[str, Any]:
+    web = json.loads(args.web.read_text())
+    site = site_id(web)
+    verified(args.client)
+    files = render(
+        frontend.read(args.source, args.sha256, dict(os.environ)), web["config"]
+    )
+    key = read_key(session(), site)
+    code, output = upload(args.client, files, key)
+    if code or COMPLETE not in output:
+        raise Refused(f"publicação do frontend (exit {code})\n{sanitized(output, key)}")
     return {
         "app": "web",
-        "route": "ARM zipdeploy, appZipUrl com User Delegation SAS (r, blob, https, 10 min)",
+        "route": "StaticSitesClient, arquivos prontos, deployment token só no processo",
+        "client_sha256": CLIENT_SHA256,
         "web_manifest_sha256": args.sha256,
-        "package_sha256": package_sha,
-        "source_probes": probes,
-        "zipdeploy": zipdeploy(arm, web["id"], f"https://{host}{path}?{sas}"),
+        "files": {name: frontend.digest(data) for name, data in sorted(files.items())},
     }
+
+
+def rotate(arm: onedeploy.Arm, site: str) -> str:
+    """Invalida o token. Só passa se o valor lido depois for outro."""
+    before = None
+    try:
+        before = read_key(arm, site)
+    except (Refused, onedeploy.Refused, ValueError, KeyError, TypeError):
+        pass  # Sem a leitura anterior, a rotação é tentada do mesmo jeito, mas não fica comprovada.
+    for delay in (5, 15, None):
+        try:
+            status, _, _ = arm.call(
+                "POST",
+                f"{site}/resetapikey?api-version={API}",
+                {"properties": {"shouldUpdateRepository": False}},
+            )
+        except onedeploy.Refused:
+            status = 0
+        if status == 200:
+            break
+        if delay is None:
+            raise Refused(f"rotação do deployment token recusada (HTTP {status})")
+        arm.sleep(delay)
+    for delay in (5, 15, None):
+        if before is not None and read_key(arm, site) != before:
+            return "PASS: deployment token rotacionado, valor anterior substituído"
+        if before is None or delay is None:
+            break
+        arm.sleep(delay)
+    raise Refused("rotação do deployment token não comprovada")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    for name in ("source", "web", "package"):
-        parser.add_argument(f"--{name}", type=Path, required=True)
-    for name in ("sha256", "account", "container", "blob", "principal", "tenant"):
-        parser.add_argument(f"--{name}", required=True)
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("prepare").add_argument("--out", type=Path, required=True)
+    send = sub.add_parser("publish")
+    for name in ("source", "client"):
+        send.add_argument(f"--{name}", type=Path, required=True)
+    send.add_argument("--sha256", required=True)
+    for item in (send, sub.add_parser("rotate")):
+        item.add_argument("--web", type=Path, required=True)
+    args = parser.parse_args(argv)
     try:
-        result = publish(parser.parse_args(argv))
+        if args.command == "prepare":
+            print(prepare(args.out))
+        elif args.command == "publish":
+            print(json.dumps(publish(args), ensure_ascii=False, sort_keys=True))
+        else:
+            site = site_id(json.loads(args.web.read_text()))
+            print(rotate(session(), site))
     except (Refused, onedeploy.Refused) as error:
         print(f"BLOCKED: {error}", file=sys.stderr)
         return 3
@@ -148,7 +281,6 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 3
-    print(json.dumps(result, ensure_ascii=False, sort_keys=True))
     return 0
 
 

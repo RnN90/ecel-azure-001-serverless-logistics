@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Publicação do frontend com o cliente oficial (Phase 02.4)
+
+- **Causa.** No Deploy 47949764675, o ARM recusou o `zipdeploy` da Static Web App com HTTP 405. Há relatos iguais nos planos Free e Standard, sem correção publicada.
+- **Publicação.** O `StaticSitesClient`, binário usado pelo SWA CLI, envia os arquivos já compilados. O Quality baixa a versão fixada por SHA-256 e a executa sem credenciais. O Apply usa esse mesmo binário, sem Node.js, npm nem novo build.
+- **Deployment token.** Fica só em memória e no ambiente do processo do cliente, que roda como outro usuário. Uma etapa própria o rotaciona e bloqueia o aceite se a troca não for comprovada. Limites e recuperação no README.
+- **Risco conhecido.** O cliente embute o .NET 8.0.32, afetado por CVE-2026-111497 (Brotli) e CVE-2026-109475 (`HttpListener`). Os assemblies do cliente não referenciam essas APIs. O .NET 8 saiu de suporte em 10/11/2026.
+- **Cleanup da Static Web App.** O Cleanup 47952311570 parou com 403 porque o AzAPI acompanha a exclusão no nível da assinatura. Agora o job exclui o site do destroy plan aprovado, espera o NotFound da leitura direta e só então aplica o plan salvo. Sem permissão nova.
+- **Cleanup parcial.** Sem Application Insights no destroy plan, a etapa dos alertas não falha. A reconciliação continua exigindo state vazio e nenhum recurso ativo, e só desconsidera um item da listagem com NotFound na leitura direta.
+- **Permissões.** A `ci-deploy` passa a ler e rotacionar o token no resource group do LAB. Saem `zipdeploy` e a escrita dela no container de bundles. A `ci-plan` continua sem acesso ao token, com sonda em todo Deploy.
+
 ### Histórico e listagem de remessas (Phase 02.2.3)
 
 - **Funcionalidade.** `GET /logistics/shipments/{shipment_id}/events` devolve os eventos aplicados, e `GET /logistics/shipments` lista as remessas com paginação. Contrato e casos de teste em `contracts/collections-v1`, idênticos aos do AWS-001.

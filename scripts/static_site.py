@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -29,6 +30,15 @@ CLIENT_URL = (
     "a58ffd5ddfced557500b295844f2490acc313951/linux/StaticSitesClient"
 )
 CLIENT_SHA256 = "0a3c8166b05fa427ed57386d9ba3d82d4f3f3e4f66fabc26c1f934fa705458fa"
+# Exceção temporária só para este binário (.NET 8.0.32, fora de suporte). Sem renovação automática. Não afeta o Cleanup.
+EXCEPTION_LAST_DAY = date(2026, 12, 27)
+# Acesso do usuário do cliente: um caminho por linha na saída, só quando ele consegue ler ou escrever.
+REACH = (
+    "import os,sys\n"
+    "for p in sys.argv[1:]:\n"
+    " if os.access(p, os.R_OK) or os.access(p, os.W_OK): print(p)"
+)
+CONTROL = "/usr/bin/python3"
 # Lê o ambiente pela entrada padrão: o token não passa por argumento, arquivo nem pelo ambiente do sudo.
 LAUNCH = (
     "import json,os,sys; os.execve(sys.argv[1], sys.argv[1:2], json.load(sys.stdin))"
@@ -80,7 +90,35 @@ def render(files: dict[str, bytes], config: dict[str, Any]) -> dict[str, bytes]:
     }
 
 
+def confined(private: list[Path], sandbox: tuple[str, ...] = SANDBOX) -> None:
+    """Recusa se o usuário do cliente alcança a sessão Azure, o bundle, o ambiente do job ou sudo."""
+    paths = [*map(str, private), f"/proc/{os.getpid()}/environ"]
+    if not all(os.path.lexists(path) for path in paths):
+        raise Refused("isolamento do cliente: caminho privado ausente")
+
+    def run(*command: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [*sandbox, *command],
+            capture_output=True,
+            text=True,
+            cwd="/",
+            env={"PATH": "/usr/bin:/bin"},
+            check=False,
+        )
+
+    reach = run(CONTROL, "-I", "-c", REACH, CONTROL, *paths)
+    # O próprio interpretador é o controle positivo: sem ele na saída, a sonda não vale.
+    if reach.returncode or reach.stdout.splitlines() != [CONTROL]:
+        raise Refused("isolamento do cliente: acesso inesperado ou sonda inconclusiva")
+    if run("sudo", "-n", "true").returncode == 0:
+        raise Refused("isolamento do cliente: sudo disponível")
+
+
 def verified(client: Path) -> bytes:
+    if datetime.now(UTC).date() > EXCEPTION_LAST_DAY:
+        raise Refused(
+            f"exceção do cliente de publicação expirada em {EXCEPTION_LAST_DAY}"
+        )
     data = client.read_bytes()
     if frontend.digest(data) != CLIENT_SHA256:
         raise Refused("cliente de publicação diverge do SHA-256 fixado")
@@ -159,6 +197,7 @@ def prepare(out: Path) -> str:
         data = response.read()
     out.mkdir(mode=0o700)
     (out / CLIENT).write_bytes(data)
+    confined([out, out / CLIENT])
     key = "0" * 64
     code, output = upload(out / CLIENT, {"index.html": b"<!doctype html>"}, key)
     if code == 0 or INVALID_KEY not in output:
@@ -166,7 +205,7 @@ def prepare(out: Path) -> str:
             f"cliente sem a recusa esperada (exit {code})\n{sanitized(output, key)}"
         )
     return (
-        f"PASS: {CLIENT} {CLIENT_SHA256} executado como nobody, chave inválida recusada"
+        f"PASS: {CLIENT} {CLIENT_SHA256} isolado como nobody, chave inválida recusada"
     )
 
 
@@ -210,6 +249,8 @@ def publish(args: argparse.Namespace) -> dict[str, Any]:
     files = render(
         frontend.read(args.source, args.sha256, dict(os.environ)), web["config"]
     )
+    azure = Path(os.environ["AZURE_CONFIG_DIR"])
+    confined([azure, args.source, *args.source.iterdir(), args.web, args.client.parent])
     key = read_key(session(), site)
     code, output = upload(args.client, files, key)
     if code or COMPLETE not in output:

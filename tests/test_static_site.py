@@ -1,7 +1,9 @@
 """Frontend na Static Web Apps: site do ciclo, cliente oficial e deployment token transitório."""
 
 import json
+import subprocess
 import sys
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -51,6 +53,49 @@ class Arm(onedeploy.Arm):
     def call(self, method, path, body=None, timeout=120):
         self.calls.append((method, path, body))
         return self.replies.pop(0)
+
+
+@pytest.fixture(autouse=True)
+def exception_in_force(monkeypatch):
+    monkeypatch.setattr(static_site, "EXCEPTION_LAST_DAY", date.max)
+
+
+def test_client_exception_is_bound_to_the_hash_and_to_the_last_day(client, monkeypatch):
+    fake = client("")
+    assert static_site.verified(fake)
+    yesterday = datetime.now(UTC).date() - timedelta(days=1)
+    monkeypatch.setattr(static_site, "EXCEPTION_LAST_DAY", yesterday)
+    with pytest.raises(static_site.Refused, match="expirada"):
+        static_site.verified(fake)
+    source = (ROOT / "scripts/static_site.py").read_text()
+    assert "EXCEPTION_LAST_DAY = date(2026, 12, 27)" in source
+
+
+@pytest.mark.parametrize(
+    ("reach", "sudo", "message"),
+    [
+        ((0, "/usr/bin/python3\n"), 1, None),
+        ((0, "/usr/bin/python3\n/az\n"), 1, "acesso"),
+        ((0, ""), 1, "inconclusiva"),
+        ((1, "/usr/bin/python3\n"), 1, "inconclusiva"),
+        ((0, "/usr/bin/python3\n"), 0, "sudo"),
+    ],
+)
+def test_client_user_must_not_reach_the_job(
+    tmp_path, monkeypatch, reach, sudo, message
+):
+    def run(command, **_):
+        code, out = (sudo, "") if command[-1] == "true" else reach
+        return subprocess.CompletedProcess(command, code, out, "")
+
+    monkeypatch.setattr(static_site.subprocess, "run", run)
+    if message is None:
+        static_site.confined([tmp_path])
+        with pytest.raises(static_site.Refused, match="ausente"):
+            static_site.confined([tmp_path / "ausente"])
+    else:
+        with pytest.raises(static_site.Refused, match=message):
+            static_site.confined([tmp_path])
 
 
 def secret(key):
@@ -114,10 +159,12 @@ def test_publication_result_never_exposes_the_token(
     web = tmp_path / "web.json"
     web.write_text(json.dumps({"id": SITE, "config": CONFIG}))
     monkeypatch.setattr(static_site, "verified", lambda _: b"")
+    monkeypatch.setattr(static_site, "confined", lambda _: None)
+    monkeypatch.setenv("AZURE_CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr(frontend, "read", lambda *_: {"index.html": INDEX})
     monkeypatch.setattr(static_site, "session", lambda: Arm(secret(KEY)))
     monkeypatch.setattr(static_site, "upload", lambda *_: (code, output))
-    argv = ["publish", "--source", "x", "--client", "x", "--sha256", "x"]
+    argv = ["publish", "--source", str(tmp_path), "--client", "x", "--sha256", "x"]
     assert static_site.main([*argv, "--web", str(web)]) == (0 if ok else 3)
     printed = capsys.readouterr()
     mask, _, rest = printed.err.partition("\n")

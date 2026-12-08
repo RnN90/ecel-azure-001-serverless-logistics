@@ -35,7 +35,7 @@ LAUNCH = (
 )
 SANDBOX = ("sudo", "-n", "-u", "nobody", "timeout", "-k", "10", "480")
 COMPLETE = "Deployment Complete"
-INVALID_KEY = "api key was invalid"
+INVALID_KEY = "deployment_token provided was invalid"
 API = "2024-11-01"
 KEY = re.compile(r"[A-Za-z0-9-]{20,300}")
 LOGIN = "https://login.microsoftonline.com"
@@ -154,7 +154,7 @@ def upload(
 
 
 def prepare(out: Path) -> str:
-    """Quality: baixa o cliente fixado e comprova, com uma chave inválida, que ele executa e chega ao serviço."""
+    """Quality: baixa o cliente fixado e comprova que ele executa isolado e recusa uma chave inválida."""
     with urllib.request.urlopen(CLIENT_URL, timeout=120) as response:
         data = response.read()
     out.mkdir(mode=0o700)
@@ -165,7 +165,7 @@ def prepare(out: Path) -> str:
         raise Refused(
             f"cliente sem a recusa esperada (exit {code})\n{sanitized(output, key)}"
         )
-    return f"PASS: {CLIENT} {CLIENT_SHA256}, chave inválida recusada pelo serviço"
+    return f"PASS: {CLIENT} {CLIENT_SHA256} executado como nobody, chave inválida recusada"
 
 
 def session() -> onedeploy.Arm:

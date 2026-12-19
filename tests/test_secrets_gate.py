@@ -13,18 +13,18 @@ from secrets_gate import CLOUD_CREDENTIALS, SECRETS_EXCEPTION, main, secrets_def
 
 
 def test_deferred_without_credentials_inside_the_window() -> None:
-    record = secrets_deferred({}, today=date(2026, 12, 28))
+    record = secrets_deferred({}, today=date(2027, 3, 19))
     assert record["status"] == "DEFERRED" and record["status"] != "PASS"
     assert record["scanner_executed"] is False and record["exit_code"] is None
-    assert record["finding"] == "ECEL-FND-013" and record["valid_until"] == "2026-12-28"
+    assert record["finding"] == "ECEL-FND-013" and record["valid_until"] == "2027-03-19"
 
 
 def test_blocked_after_the_window_without_renewal() -> None:
-    assert SECRETS_EXCEPTION["valid_until"] == "2026-12-28"
+    assert SECRETS_EXCEPTION["valid_until"] == "2027-03-19"
     with pytest.raises(
-        ValueError, match="expired on 2026-12-28; automatic renewal is forbidden"
+        ValueError, match="expired on 2027-03-19; automatic renewal is forbidden"
     ):
-        secrets_deferred({}, today=date(2026, 12, 29))
+        secrets_deferred({}, today=date(2027, 3, 20))
 
 
 @pytest.mark.parametrize("name", CLOUD_CREDENTIALS)
@@ -38,7 +38,7 @@ def test_cli_reports_partial_conformance_and_blocks_out_of_scope(
 ) -> None:
     for name in CLOUD_CREDENTIALS:
         monkeypatch.delenv(name, raising=False)
-    if date.today() <= date(2026, 12, 28):
+    if date.today() <= date(2027, 3, 19):
         assert main() == 0
         assert (
             "Conformidade integral: PARCIAL (secrets DEFERRED"

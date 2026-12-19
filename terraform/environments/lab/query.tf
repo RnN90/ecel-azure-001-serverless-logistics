@@ -1,6 +1,6 @@
 # Consulta de remessas: Function dedicada, somente leitura, atrás do APIM e do Easy Auth existentes.
 module "query" {
-  source = "git::https://github.com/RnN90/ecel-modules.git//modules/azure/function-app-flex?ref=0b0aebb9c283b6ab96e11555a110efe64e91b83f"
+  source = "git::https://github.com/RnN90/ecel-modules.git//modules/azure/function-app-flex?ref=e364021b31eefc9e05705ac78ae95909f4777d2c"
   # Mesma serialização da consumer: os sites compartilham a subnet do workload e são criados em sequência.
   depends_on = [module.consumer]
 

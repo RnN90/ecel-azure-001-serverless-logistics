@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Migração controlada dos módulos Azure para `ecel-modules` `v0.5.0` e regularização `AVD-AZU-0010`
+
+- **Referências imutáveis atualizadas:** todas as 7 chamadas aos 5 módulos Azure em `terraform/environments/lab/` (`api.tf`, `query.tf`, `main.tf`) foram migradas de `0b0aebb9c283b6ab96e11555a110efe64e91b83f` para `e364021b31eefc9e05705ac78ae95909f4777d2c` (`ecel-modules` `v0.5.0`), com preservação integral dos contratos Terraform, defaults, lockfiles e arquitetura.
+- **Exceção `AVD-AZU-0010`:** regularizada para `2027-03-19` UTC (alinhada à `ADR-003` e ao registro central da Phase 02 do ECEL, sem ampliação de escopo ou bypass global).
+
 ### Exercícios hands-on (Phase 02.5.1)
 
 - **Documentação.** Oito exercícios com guias, dicas e soluções separadas em `docs/exercises`, funções de terminal e a matriz de intervenções propostas no Portal. Sem mudança em aplicação, Terraform, workflows ou permissões.

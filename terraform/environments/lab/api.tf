@@ -1,7 +1,7 @@
 # APIM Consumption do catálogo: nome por ciclo (terraform_data.cycle no módulo), sem purge nem recuperação de
 # soft delete (features.api_management no provider) e operação serializada atrás da policy de segurança.
 module "api" {
-  source = "git::https://github.com/RnN90/ecel-modules.git//modules/azure/apim-consumption-api?ref=0b0aebb9c283b6ab96e11555a110efe64e91b83f"
+  source = "git::https://github.com/RnN90/ecel-modules.git//modules/azure/apim-consumption-api?ref=e364021b31eefc9e05705ac78ae95909f4777d2c"
 
   name_prefix         = local.prefix
   location            = local.location

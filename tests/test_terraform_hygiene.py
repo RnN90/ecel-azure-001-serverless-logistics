@@ -178,7 +178,7 @@ def test_trivy_exception_is_single_scoped_and_expiring() -> None:
         if "trivy:ignore" in line
     ]
     assert sorted((key, name, line) for key, name, _, line in found) == [
-        (key, "main.tf", "#trivy:ignore:AVD-AZU-0010:exp:2026-12-28")
+        (key, "main.tf", "#trivy:ignore:AVD-AZU-0010:exp:2027-03-19")
         for key in ("consumer", "ingestion", "query")
     ]
     for key, name, number, _ in found:

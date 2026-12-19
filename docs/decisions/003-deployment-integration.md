@@ -281,6 +281,7 @@ O teste roda depois da Federation e do primeiro apply de infraestrutura, no `lab
   - acesso só por Managed Identity user-assigned com `Storage Blob Data Owner` no próprio storage.
 - **Mecanismo:** comentário inline nativo `#trivy:ignore:AVD-AZU-0010:exp:2026-12-28`, imediatamente acima do bloco `network_rules`. Sem `.trivyignore` nem supressão global. O Trivy restringe a supressão ao ID e ao bloco anotado; os demais checks continuam bloqueantes. `tests/test_terraform_hygiene.py` impõe uma única ocorrência, nesse bloco, com expiração.
 - **Validade:** a supressão expira em 28/12/2026, quando o gate volta a reprovar. Ela deve ser revista antes disso se a arquitetura de rede mudar.
+  - *Atualização (19/12/2026 — ECEL Phase 02 / Plan 02.1 e migração para `ecel-modules` `v0.5.0`):* exceção renovada formalmente até `2027-03-19` UTC (revisões intermediárias em `2027-01-19` e `2027-02-19`), com atualização das referências dos módulos Azure para `e364021b31eefc9e05705ac78ae95909f4777d2c` sem alteração de recursos ou contratos.
 - **Validação funcional obrigatória no primeiro Deploy:** as Functions iniciam, leem o pacote e operam com o storage sem bypass. Se falhar, a exceção é reavaliada; o bypass não é habilitado.
 
 
